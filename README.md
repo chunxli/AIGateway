@@ -284,7 +284,9 @@ token does not verify Foundry data-plane RBAC. Login itself makes no model
 inference call.
 
 Default local acceptance caps: 60 attempts total, 3 Opus, 5 image, 5 reasoning,
-and 512 output tokens per request. These test caps reject normal Copilot agent requests, so`nthe installer (Azure mode) writes unlimited limits when `.local/real-limits.json` does not`nexist yet. The Portal's **额度设置** page can change
+and 512 output tokens per request. These test caps reject normal Copilot agent requests, so
+the installer (Azure mode) writes unlimited limits when `.local/real-limits.json` does not
+exist yet. The Portal's **额度设置** page can change
 these caps while the Gateway is running. Select **不限** to remove a Gateway cap;
 raising a value or selecting unlimited requires an explicit cost-risk confirmation.
 Changes affect future requests only and never reset usage counters. Limits persist
@@ -292,8 +294,8 @@ in `.local/real-limits.json`; counters persist separately in
 `.local/real-counts.json`. Unlimited means no Gateway-level cap, not unlimited
 model capacity or a dollar budget; Foundry, deployment, and account restrictions
 still apply, and charges may grow without a usage cap. No model request is made
-when saving settings. Missing/non-integer output values and values above a finite
-configured cap are rejected, not silently lowered. `.local/real.lock` records the
+when saving settings. Non-integer output values, values above a finite configured cap,
+and missing output values while a cap is set are rejected, not silently lowered. `.local/real.lock` records the
 Gateway's PID; after a crash or power loss a lock whose process no longer exists is
 reclaimed at the next start, while a lock held by a running process (or an empty lock
 from older versions) is not; counters are never reset. See [acceptance evidence](docs/acceptance.md).
