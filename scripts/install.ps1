@@ -84,12 +84,17 @@ if (-not $NoStart) {
   $port = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).port
   # The key is created on first start and protected with Windows DPAPI; it is copied, never printed.
   $key = (& node (Join-Path $root 'dist\src\credential.js')).Trim()
-  Set-Clipboard -Value $key
+  # The clipboard can be briefly locked by another app or unavailable in a non-interactive session.
+  $copied = $false
+  for ($i = 0; $i -lt 5 -and -not $copied; $i++) {
+    try { Set-Clipboard -Value $key -ErrorAction Stop; $copied = $true } catch { Start-Sleep -Milliseconds 300 }
+  }
   Remove-Variable key
   Write-Host ''
   Write-Host "AI Gateway is running: http://127.0.0.1:$port/portal/" -ForegroundColor Green
-  Write-Host '  The local Portal key is on your clipboard; paste it on the sign-in page.'
-  Write-Host '  Copy it again any time with: npm run --silent credential | Set-Clipboard'
+  if ($copied) { Write-Host '  The local Portal key is on your clipboard; paste it on the sign-in page.' }
+  else { Write-Host '  Could not use the clipboard. Copy the Portal key with: npm run --silent credential | Set-Clipboard' -ForegroundColor Yellow }
+  if ($copied) { Write-Host '  Copy it again any time with: npm run --silent credential | Set-Clipboard' }
   if (-not $Mock) {
     Write-Host '  Next: the Portal asks you to sign in to Azure and choose subscriptions.'
   }
