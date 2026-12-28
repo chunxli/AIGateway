@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +39,14 @@ export async function localSecret(directory = credentialDirectory): Promise<stri
     }
     return token;
   }
+}
+/**
+ * Inference-only key for clients that cannot read the protected local key themselves (VS Code custom
+ * endpoints cannot run a credential command). Derived from the local key, so it needs no storage and
+ * changes with it; it is accepted for /v1 model calls only, never for the Portal or admin APIs.
+ */
+export function clientKey(secret: string): string {
+  return 'aigw-client-' + createHmac('sha256', secret).update('ai-gateway:inference-client:v1').digest('hex');
 }
 export function validSecret(candidate: string, secret: string): boolean {
   const a = Buffer.from(candidate), b = Buffer.from(secret);

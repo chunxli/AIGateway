@@ -6,6 +6,7 @@ import { loadConfig, type Config } from '../src/config.ts';
 import { clientConfigs } from '../src/clients.ts';
 import { syncCli, syncVscode, type ClientTarget } from '../src/client-sync.ts';
 import { createGateway, devAuthenticator } from '../src/gateway.ts';
+import { clientKey } from '../src/secrets.ts';
 import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
 import { ModelOverrides } from '../src/model-overrides.ts';
 import { fillFromCatalog, loadCatalog, matchCatalog } from '../src/model-catalog.ts';
@@ -107,6 +108,36 @@ describe('Portal client setup', () => {
     expect(JSON.parse(await readFile(applied.backup, 'utf8'))).toEqual([foreignVscode, { name: 'Late edit', models: [] }]);
     expect(JSON.stringify(written)).not.toContain('"t"');
     expect((await readdir(join(directory, 'Code'))).filter(n => n.includes('.tmp'))).toEqual([]);
+  });
+
+  it('writes an inference-only client key to VS Code that cannot open the Portal', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-clientkey-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const c = await config();
+    const targets: ClientTarget[] = [{ kind: 'vscode', label: 'VS Code', path: join(directory, 'chatLanguageModels.json'), settingsPath: join(directory, 'settings.json') }];
+    const db = await openDatabase();
+    closers.push(() => db.close());
+    await migrate(db);
+    const key = clientKey('t');
+    const app = createGateway({ config: c, ledger: new SqlLedger(db), clientTargets: () => targets, overrides: await ModelOverrides.load(c, join(directory, 'm.json')), authenticator: devAuthenticator('t'), clientKey: key });
+    closers.push(() => app.close());
+    const host = `127.0.0.1:${c.port}`;
+    await writeFile(targets[0]!.path, JSON.stringify([{ name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:aiGatewayLocalKey}', models: [] }]));
+    const portal = { authorization: 'Bearer t', host, origin: `http://${host}` };
+    const plan = (await app.inject({ method: 'GET', url: '/portal/api/clients', headers: portal })).json().clients[0];
+    expect(plan.changes.credential).toBe(true);
+    expect(JSON.stringify(plan)).not.toContain(key);
+    await app.inject({ method: 'POST', url: '/portal/api/clients/apply', headers: portal, payload: { kind: 'vscode', hash: plan.hash, confirm: true } });
+    const written = JSON.parse(await readFile(targets[0]!.path, 'utf8'));
+    expect(written[0].apiKey).toBe(key);
+    const after = (await app.inject({ method: 'GET', url: '/portal/api/clients', headers: portal })).json().clients[0];
+    expect(after).toMatchObject({ upToDate: true, changes: { credential: false } });
+    const asClient = { authorization: `Bearer ${key}`, host };
+    expect((await app.inject({ method: 'GET', url: '/v1/models', headers: asClient })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/v1/messages', headers: asClient, payload: { model: 'mock-claude', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] } })).statusCode).not.toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/portal/api/status', headers: { ...asClient, origin: `http://${host}` } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/admin/requests', headers: asClient })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: 'Bearer aigw-client-wrong', host } })).statusCode).toBe(401);
   });
 
   it('enables the VS Code BYOK setting on confirmation, keeping JSONC content and other settings', async () => {

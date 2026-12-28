@@ -24,18 +24,21 @@ import { CompatibilitySettings } from './compatibility-settings.ts';
 import { estimateCost, type Price } from './pricing.ts';
 import { Observation, object } from './observation.ts';
 import { SseParser } from './sse.ts';
-import { validSecret } from './secrets.ts';
+import { clientKey, validSecret } from './secrets.ts';
 import type { RealGuard } from './real-guard.ts';
 import { PortalUpstreamAuth } from './upstream-auth.ts';
 
-export interface Authenticator { authenticate(headers: Record<string, unknown>): Promise<string> }
+export interface AuthOptions { /** Also accept the inference-only client key (model calls under /v1). */ allowClientKey?: boolean }
+export interface Authenticator { authenticate(headers: Record<string, unknown>, options?: AuthOptions): Promise<string> }
 export function devAuthenticator(secret: string): Authenticator {
-  return { async authenticate(headers) {
+  const client = clientKey(secret);
+  return { async authenticate(headers, options) {
     const header = typeof headers.authorization === 'string' ? headers.authorization : undefined;
     const candidate = header?.startsWith('Bearer ') ? header.slice(7) : typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : '';
+    if (options?.allowClientKey && validSecret(candidate, client)) return 'dev-local';
     if (!validSecret(candidate, secret)) throw new GatewayError(401, 'unauthorized', candidate
-      ? 'Local Gateway credential required: the key sent does not match this machine\'s Gateway key (each machine has its own). Copy it in the Portal (客户端接入 > 复制本地密钥) and update it in VS Code via Chat: Manage Language Models > AI Gateway > gear icon.'
-      : 'Local Gateway credential required: no key was sent. Copy it in the Portal (客户端接入 > 复制本地密钥) and enter it in VS Code via Chat: Manage Language Models > AI Gateway > gear icon.');
+      ? 'Local Gateway credential required: the key sent does not match this machine\'s Gateway key (each machine has its own). Open the Portal (客户端接入) and click 一键更新 to configure this machine\'s key.'
+      : 'Local Gateway credential required: no key was sent. Open the Portal (客户端接入) and click 一键更新 to configure this machine\'s key.');
     return 'dev-local';
   } };
 }
@@ -68,6 +71,8 @@ export interface GatewayOptions {
   overrides?: ModelOverrides;
   /** Bundled and locally refreshed model specifications from official documentation. */
   catalog?: ModelCatalogStore;
+  /** Inference-only key written to VS Code by the one-click client setup. */
+  clientKey?: string;
 }
 export function createGateway(options: GatewayOptions) {
   if (process.env.NODE_ENV === 'production') throw new Error('Phase 1 dev authentication must not run in production');
@@ -75,7 +80,8 @@ export function createGateway(options: GatewayOptions) {
   // Per-process token for benchmark requests issued through app.inject; it never leaves the process.
   const internalToken = `${randomUUID()}${randomUUID()}`;
   const internal = (headers: Record<string, unknown>) => headers['x-aigw-internal'] === internalToken;
-  const authenticator: Authenticator = { authenticate: headers => internal(headers) ? Promise.resolve('dev-local') : options.authenticator.authenticate(headers) };
+  const authenticator: Authenticator = { authenticate: (headers, opts) => internal(headers) ? Promise.resolve('dev-local') : options.authenticator.authenticate(headers, opts) };
+  const modelCall = (path: string) => path === '/v1/messages' || path === '/v1/responses' || path === '/v1/models' || path === '/v1/chat/completions';
   if (config.mode === 'azure' && !options.guard) throw new Error('Azure mode requires an authorized real-call guard');
   const app = Fastify({
     bodyLimit: 8 * 1024 * 1024, logController: new Fastify.LogController({ disableRequestLogging: true }),
@@ -136,7 +142,7 @@ export function createGateway(options: GatewayOptions) {
     } else if (request.headers.origin !== undefined) {
       throw new GatewayError(403, 'browser_origin_denied', 'Browser calls are disabled outside the local Portal');
     }
-    await authenticator.authenticate(request.headers);
+    await authenticator.authenticate(request.headers, { allowClientKey: !portal && modelCall(path) });
   });
   for (const [route, filename, contentType] of [
     ['/portal/', 'index.html', 'text/html; charset=utf-8'],
@@ -214,18 +220,18 @@ export function createGateway(options: GatewayOptions) {
     const m = await options.overrides.set(param(request), request.body);
     return { model: { id: m.id, limits: m.limits, capabilities: m.capabilities, overridden: options.overrides.has(m.id), catalog: options.overrides.catalogFill(m.id) } };
   });
-  app.get('/portal/api/clients', async () => ({ clients: await Promise.all(clientTargets().map(t => planClient(t, config))) }));
+  app.get('/portal/api/clients', async () => ({ clients: await Promise.all(clientTargets().map(t => planClient(t, config, options.clientKey))) }));
   app.post('/portal/api/clients/apply', async request => {
     const body = object(request.body);
     if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to the client configuration file.');
-    return await applyClient(target(body.kind), config, body.hash);
+    return await applyClient(target(body.kind), config, body.hash, options.clientKey);
   });
   app.post('/portal/api/clients/byok', async request => {
     const body = object(request.body);
     if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to VS Code settings.');
     const t = target(body.kind);
     const { backup } = await enableByokSetting(t);
-    return { plan: await planClient(t, config), backup };
+    return { plan: await planClient(t, config, options.clientKey), backup };
   });
   app.get('/portal/api/capture', async () => await capture.state());
   app.post('/portal/api/capture/settings', async request => {
@@ -359,7 +365,7 @@ export function createGateway(options: GatewayOptions) {
   for (const protocol of ['messages', 'responses'] as const) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {
     app.post(path, async (request, reply) => {
-      const caller = await authenticator.authenticate(request.headers);
+      const caller = await authenticator.authenticate(request.headers, { allowClientKey: modelCall(path) });
       const input = request.body;
       const id = input && typeof input === 'object' && 'model' in input ? input.model : undefined;
       const model = config.models.find(m => m.id === id);

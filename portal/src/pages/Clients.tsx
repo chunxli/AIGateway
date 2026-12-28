@@ -3,7 +3,7 @@ import { Icon } from '../ui';
 import { api, describeError, fmt, post, type Ctx, type Model } from '../lib';
 import { Unavailable } from './Operations';
 
-type Changes = { add: string[]; update: string[]; remove: string[]; unchanged: string[]; keptUnknownLimits: string[]; otherProviders: string[]; omitted: string[] };
+type Changes = { add: string[]; update: string[]; remove: string[]; unchanged: string[]; keptUnknownLimits: string[]; otherProviders: string[]; omitted: string[]; credential?: boolean };
 type Existing = { input: number | null; output: number | null; tools: boolean | null; vision: boolean | null; reasoning: boolean | null };
 type Plan = { kind: 'vscode' | 'vscode-insiders' | 'cli'; label: string; path: string; exists: boolean; status: 'ok' | 'invalid'; error: string | null; hash: string; upToDate: boolean; changes: Changes; preview: unknown; byokSetting: boolean | null; existing?: Record<string, Existing> };
 type Draft = { input: string; output: string; tools: Tri; vision: Tri; reasoning: Tri };
@@ -91,7 +91,7 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
   const c = plan.changes;
   const vscode = plan.kind !== 'cli';
   async function apply() {
-    const summary = [c.add.length ? `新增 ${c.add.join('、')}` : '', c.update.length ? `更新 ${c.update.join('、')}` : '', c.remove.length ? `移除 ${c.remove.join('、')}（Gateway 中已不存在）` : ''].filter(Boolean).join('\n');
+    const summary = [vscode && c.credential ? '写入本机客户端密钥（仅限模型调用）' : '', c.add.length ? `新增 ${c.add.join('、')}` : '', c.update.length ? `更新 ${c.update.join('、')}` : '', c.remove.length ? `移除 ${c.remove.join('、')}（Gateway 中已不存在）` : ''].filter(Boolean).join('\n');
     if (!window.confirm(`更新 ${plan.label} 配置？\n\n${plan.path}\n\n${summary || '写入 Gateway 条目'}\n\n只修改 ${vscode ? '“AI Gateway” 提供方' : 'ai-gateway-* 提供方及其模型'}，其他提供方与设置保持不变；写入前会在同目录创建带时间戳的备份。`)) return;
     setBusy(true);
     try { const r = await post<{ plan: Plan; backup: string | null }>('/portal/api/clients/apply', ctx.token, { kind: plan.kind, hash: plan.hash, confirm: true }); onApplied(r.plan, r.backup); }
@@ -119,6 +119,7 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
         <Ids label="保留（上限未知）" ids={c.keptUnknownLimits} />
         <Ids label="其他提供方（不动）" ids={c.otherProviders} />
       </div>
+      {vscode && c.credential && <p className="muted small">将写入本机客户端密钥：只能调用本机 Gateway 的模型接口，不能访问 Portal；VS Code 无需再手动输入密钥。</p>}
       {!!c.omitted.length && <p className="muted small">Gateway 中以下模型的上下文/输出上限或工具能力未知，未生成客户端条目：{c.omitted.map(w => w.split(':')[0]).join('、')}。可在资源盘点或配置中补全后再同步。</p>}
       {vscode && plan.byokSetting === false && <div className="warning"><p>VS Code 设置中未开启 <code>chat.agentHost.byokModels.enabled</code>；在 Copilot CLI agent 会话中使用自定义模型需要开启。</p>
         <button className="button" disabled={busy} onClick={() => void enableByok()}>{busy ? '写入中…' : '一键开启'}</button></div>}
@@ -129,7 +130,7 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
       {showPreview && <pre className="code-block">{JSON.stringify(plan.preview, null, 2)}</pre>}
     </>}
     <details className="more"><summary>写入后</summary>{vscode
-      ? <p>VS Code 会自动读取该文件。首次使用 “AI Gateway” 模型时会提示输入 <code>aiGatewayLocalKey</code>：点击上方“复制本地密钥”后粘贴，VS Code 将其保存在系统安全存储中，不写入 JSON。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。每台机器的密钥不同；若出现 “Local Gateway credential required”，运行 <strong>Chat: Manage Language Models</strong>，点 AI Gateway 旁的齿轮重新粘贴本机密钥。</p>
+      ? <p>VS Code 会自动读取该文件。无需手动输入密钥：一键配置会写入本机的客户端密钥（由本机 Gateway 密钥派生，只能调用本机 <code>/v1</code> 模型接口，不能访问 Portal 或管理接口）。每台机器的密钥不同；若 VS Code 设置同步了该文件，在每台机器上各点一次一键更新即可。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。</p>
       : <p>重启 Copilot CLI 生效。密钥通过 <code>apiKeyCommand</code> 在每次请求时从本机安全存储读取，不写入文件。使用：<code>copilot --model ai-gateway-messages/&lt;模型&gt;</code> 或 <code>ai-gateway-responses/&lt;模型&gt;</code>，或在会话中用 <code>/model</code> 选择。</p>}</details>
   </section>;
 }

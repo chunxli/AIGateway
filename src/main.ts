@@ -1,6 +1,6 @@
 import { loadConfig } from './config.ts';
 import { join } from 'node:path';
-import { credentialDirectory, localSecret } from './secrets.ts';
+import { clientKey, credentialDirectory, localSecret } from './secrets.ts';
 import { enableDpapiTokenCache } from './token-cache.ts';
 import { createGateway, devAuthenticator } from './gateway.ts';
 import { openDatabase, migrate, SqlLedger } from './db/ledger.ts';
@@ -81,7 +81,8 @@ try {
   await cleanCaptures().catch(() => console.error('Capture cleanup failed.'));
   timers.push(setInterval(() => { void cleanCaptures().catch(() => {}); }, 3600_000));
   timers.forEach(t => t.unref());
-  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, catalog, authenticator: devAuthenticator(await localSecret()), logger: true });
+  const secret = await localSecret();
+  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, catalog, authenticator: devAuthenticator(secret), clientKey: clientKey(secret), logger: true });
   process.once('SIGINT', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
   process.once('SIGTERM', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
   await app.listen({ host: '127.0.0.1', port: config.port });
