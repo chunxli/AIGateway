@@ -1,27 +1,31 @@
 # AI Gateway
 
-Independent TypeScript modular-monolith MVP for native Anthropic Messages and
-OpenAI Responses on Azure Foundry. **Phase 1 local development only**.
-No Azure resources, registrations, roles or remote repositories are created.
-This project does not replace or modify another proxy.
+A local AI gateway that lets **VS Code Copilot Chat** and **GitHub Copilot CLI** use your
+own Azure AI Foundry deployments (Claude via Anthropic Messages, GPT via OpenAI
+Responses) with native protocol pass-through, plus a local Portal for resource
+inventory, request ledger, estimated and Azure-reported cost, and performance.
+
+> **Status: local, single-user use only.** The Gateway listens on `127.0.0.1` and is
+> protected by a random local key. Online deployment with Entra ID API authorization
+> (Phase 2) is not finished — do not expose it to a network. See [SECURITY.md](SECURITY.md).
+>
+> This is an independent personal project, not an official Microsoft product. Model calls
+> are billed to **your own** Azure subscription.
 
 ## Quick start (Windows, PowerShell)
 
-On a new machine, download [`scripts/install.ps1`](scripts/install.ps1) (open it on GitHub
-while signed in, then **Download raw file**) and run it. Nothing needs to be filled in:
+Run in PowerShell. Nothing needs to be filled in:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install.ps1"
+irm https://raw.githubusercontent.com/chunxli/AIGateway/main/scripts/install.ps1 -OutFile "$env:TEMP\aigw-install.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\aigw-install.ps1"
 ```
 
 Every step is skipped when it is already done:
 
-1. Node.js 24+, Git and GitHub CLI are installed with winget if missing (Node is upgraded
-   if older than 24); no new window is needed.
-2. GitHub access: any GitHub CLI account already signed in that can read this private
-   repository is used (without switching the active account); otherwise the browser
-   sign-in opens.
-3. The repository is cloned to `%USERPROFILE%\AIGateway` (`-InstallDir` to change), or
+1. Node.js 24+ and Git are installed with winget if missing (Node is upgraded if older
+   than 24); no new window is needed. No GitHub account is needed.
+2. The repository is cloned to `%USERPROFILE%\AIGateway` (`-InstallDir` to change), or
    updated with `git pull` if it is already there. Run from inside a clone
    (`.\scripts\install.ps1`), the clone itself is used.
 
@@ -360,3 +364,8 @@ See [client setup](docs/client-setup.md), [decisions](docs/decisions.md),
 `npm run clients` emits separate VS Code and CLI templates, no credentials.
 Models with unknown tool support or token limits are omitted with warnings.
 Do not treat protocol tests or an HTTP smoke as real Agent-client acceptance.
+
+## License
+
+[MIT](LICENSE). Model metadata in `config/model-catalog.json` is derived from public
+Microsoft Learn documentation; check the official pages for authoritative values.

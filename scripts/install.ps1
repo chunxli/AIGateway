@@ -4,9 +4,10 @@
 
 .DESCRIPTION
   Works on a new machine: save this file anywhere and run it. Each step is skipped when already done.
-  1. Node.js 24+, Git and GitHub CLI: installed with winget if missing (Node upgraded if too old).
-  2. GitHub sign-in: reuses any signed-in GitHub CLI account that can read the repository,
-     otherwise opens the browser sign-in (gh auth login).
+  1. Node.js 24+ and Git: installed with winget if missing (Node upgraded if too old).
+  2. GitHub access: the public repository is cloned anonymously. Only when that fails (for a
+     private fork given with -Repo) GitHub CLI is installed and any signed-in account that can
+     read the repository is reused, otherwise the browser sign-in opens (gh auth login).
   3. Repository: cloned to -InstallDir (default %USERPROFILE%\AIGateway), or updated with
      git pull when it is already there. Run from inside a clone, the clone itself is used.
   4. npm ci and build.
@@ -17,6 +18,8 @@
      local Portal key to the clipboard and open the Portal (skip with -NoBrowser).
   Creates no Azure resources and makes no model calls. Safe to run again to update.
 
+.EXAMPLE
+  irm https://raw.githubusercontent.com/chunxli/AIGateway/main/scripts/install.ps1 -OutFile "$env:TEMP\aigw-install.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\aigw-install.ps1"
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1
 .EXAMPLE
@@ -92,9 +95,17 @@ Write-Host "    Node.js $(& node --version)"
 if (-not $inRepo) {
   # Standalone run (new machine): get the repository, then continue with the installer inside it.
   Ensure-Tool 'Git' 'Git.Git' { [bool](Get-Command git -ErrorAction SilentlyContinue) } $false
-  Ensure-Tool 'GitHub CLI' 'GitHub.cli' { [bool](Get-Command gh -ErrorAction SilentlyContinue) } $false
   Step 'Checking GitHub access'
-  Ensure-RepoAccess $Repo
+  # Public repositories need no sign-in; GitHub CLI is only used when anonymous access fails (private fork).
+  $env:GIT_TERMINAL_PROMPT = '0'
+  $public = Test-Native { git ls-remote "https://github.com/$Repo.git" HEAD }
+  Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+  if ($public) {
+    Write-Host "    GitHub: $Repo is public, no sign-in needed"
+  } else {
+    Ensure-Tool 'GitHub CLI' 'GitHub.cli' { [bool](Get-Command gh -ErrorAction SilentlyContinue) } $false
+    Ensure-RepoAccess $Repo
+  }
   $ErrorActionPreference = 'Continue'
   if (Test-Path -LiteralPath (Join-Path $InstallDir '.git')) {
     $origin = (& git -C $InstallDir remote get-url origin 2>$null | Out-String).Trim()
@@ -106,7 +117,7 @@ if (-not $inRepo) {
     Fail "$InstallDir exists and is not empty. Use -InstallDir to choose another folder."
   } else {
     Step "Cloning $Repo to $InstallDir"
-    & gh repo clone $Repo $InstallDir
+    if ($public) { & git clone "https://github.com/$Repo.git" $InstallDir } else { & gh repo clone $Repo $InstallDir }
     if ($LASTEXITCODE -ne 0) { Fail 'git clone failed.' }
   }
   # The token was only needed for cloning; it must not reach the Gateway's environment.
