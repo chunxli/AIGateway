@@ -33,7 +33,9 @@ export function devAuthenticator(secret: string): Authenticator {
   return { async authenticate(headers) {
     const header = typeof headers.authorization === 'string' ? headers.authorization : undefined;
     const candidate = header?.startsWith('Bearer ') ? header.slice(7) : typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : '';
-    if (!validSecret(candidate, secret)) throw new GatewayError(401, 'unauthorized', 'Local Gateway credential required');
+    if (!validSecret(candidate, secret)) throw new GatewayError(401, 'unauthorized', candidate
+      ? 'Local Gateway credential required: the key sent does not match this machine\'s Gateway key (each machine has its own). Copy it in the Portal (客户端接入 > 复制本地密钥) and update it in VS Code via Chat: Manage Language Models > AI Gateway > gear icon.'
+      : 'Local Gateway credential required: no key was sent. Copy it in the Portal (客户端接入 > 复制本地密钥) and enter it in VS Code via Chat: Manage Language Models > AI Gateway > gear icon.');
     return 'dev-local';
   } };
 }

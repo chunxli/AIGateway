@@ -129,7 +129,7 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
       {showPreview && <pre className="code-block">{JSON.stringify(plan.preview, null, 2)}</pre>}
     </>}
     <details className="more"><summary>写入后</summary>{vscode
-      ? <p>VS Code 会自动读取该文件。首次使用 “AI Gateway” 模型时会提示输入 <code>aiGatewayLocalKey</code>：点击上方“复制本地密钥”后粘贴，VS Code 将其保存在系统安全存储中，不写入 JSON。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。</p>
+      ? <p>VS Code 会自动读取该文件。首次使用 “AI Gateway” 模型时会提示输入 <code>aiGatewayLocalKey</code>：点击上方“复制本地密钥”后粘贴，VS Code 将其保存在系统安全存储中，不写入 JSON。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。每台机器的密钥不同；若出现 “Local Gateway credential required”，运行 <strong>Chat: Manage Language Models</strong>，点 AI Gateway 旁的齿轮重新粘贴本机密钥。</p>
       : <p>重启 Copilot CLI 生效。密钥通过 <code>apiKeyCommand</code> 在每次请求时从本机安全存储读取，不写入文件。使用：<code>copilot --model ai-gateway-messages/&lt;模型&gt;</code> 或 <code>ai-gateway-responses/&lt;模型&gt;</code>，或在会话中用 <code>/model</code> 选择。</p>}</details>
   </section>;
 }
