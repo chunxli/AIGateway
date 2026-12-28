@@ -17,6 +17,7 @@ import { ModelRegistry } from './model-registry.ts';
 import { CostMonitor } from './costs.ts';
 import { CaptureStore } from './capture.ts';
 import { ModelOverrides } from './model-overrides.ts';
+import { loadCatalog } from './model-catalog.ts';
 
 const config = await loadConfig();
 if (process.env.NODE_ENV === 'production') throw new Error('Local MVP cannot run as a production identity service');
@@ -73,7 +74,7 @@ try {
     timers.forEach(t => t.unref());
   }
   // After Portal-added models are merged, so their confirmed limits apply too.
-  const overrides = await ModelOverrides.load(config, join('.local', `model-settings-${config.mode}.json`));
+  const overrides = await ModelOverrides.load(config, join('.local', `model-settings-${config.mode}.json`), await loadCatalog());
   const capture = await CaptureStore.load({ db, settingsPath: join('.local', 'capture-settings.json') });
   const cleanCaptures = async () => { const n = await capture.cleanup(); if (n) console.log(`Capture retention removed ${n} stored request bodies.`); };
   await cleanCaptures().catch(() => console.error('Capture cleanup failed.'));

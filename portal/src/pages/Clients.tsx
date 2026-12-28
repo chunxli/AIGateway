@@ -12,6 +12,7 @@ const tri = (v: boolean | null): Tri => v === null ? 'null' : v ? 'true' : 'fals
 const untri = (v: Tri) => v === 'null' ? null : v === 'true';
 const draftOf = (m: Pick<Model, 'limits' | 'capabilities'>): Draft => ({ input: m.limits.input == null ? '' : String(m.limits.input), output: m.limits.output == null ? '' : String(m.limits.output), tools: tri(m.capabilities.tools), vision: tri(m.capabilities.vision), reasoning: tri(m.capabilities.reasoning) });
 const limitOk = (v: string) => v.trim() === '' || (Number.isInteger(Number(v)) && Number(v) > 0);
+const fieldLabel: Record<string, string> = { input: '最大输入', output: '最大输出', tools: '工具调用', vision: '图片输入', reasoning: '推理' };
 const ready = (m: Model) => m.capabilities.tools === true && m.limits.input != null && m.limits.output != null;
 
 /** Context limits and capabilities the client entries are generated from; confirmed by the user, never guessed. */
@@ -29,19 +30,20 @@ function ModelSettings({ ctx, sources, onSaved }: { ctx: Ctx; sources: { label: 
   const triSelect = (m: Model, d: Draft, key: 'tools' | 'vision' | 'reasoning', label: string) =>
     <select aria-label={`${m.id} ${label}`} value={d[key]} onChange={e => set(m.id, { ...d, [key]: e.target.value as Tri })}><option value="null">未知</option><option value="true">支持</option><option value="false">不支持</option></select>;
   return <section className="card table-card model-settings">
-    <div className="panel-title"><div><h2>模型参数</h2><p>客户端条目据此生成：需要“工具调用=支持”且已填写输入/输出上限。请按模型与部署的官方文档填写，或从客户端现有条目导入</p></div></div>
+    <div className="panel-title"><div><h2>模型参数</h2><p>客户端条目据此生成：需要“工具调用=支持”且已填写输入/输出上限。已知模型按官方文档自动填写（来源列可点击查看），其余请手动填写或从客户端现有条目导入</p></div></div>
     <table><thead><tr><th>模型</th><th className="num">最大输入 tokens</th><th className="num">最大输出 tokens</th><th>工具调用</th><th>图片输入</th><th>推理</th><th>来源</th><th /></tr></thead><tbody>
       {ctx.status.models.map(m => {
         const d = draft(m);
         const changed = JSON.stringify(d) !== JSON.stringify(draftOf(m));
         const valid = limitOk(d.input) && limitOk(d.output);
-        const importable = sources.map(s => ({ label: s.label, v: s.existing[m.id] })).find(s => s.v && (s.v.input != null || s.v.output != null) && JSON.stringify(draftOf({ limits: { input: s.v.input, output: s.v.output }, capabilities: { tools: s.v.tools, vision: s.v.vision, reasoning: s.v.reasoning } })) !== JSON.stringify(d));
+        // Values filled from official docs are preferred over importing older client entries.
+        const importable = m.catalog && !m.overridden ? undefined : sources.map(s => ({ label: s.label, v: s.existing[m.id] })).find(s => s.v && (s.v.input != null || s.v.output != null) && JSON.stringify(draftOf({ limits: { input: s.v.input, output: s.v.output }, capabilities: { tools: s.v.tools, vision: s.v.vision, reasoning: s.v.reasoning } })) !== JSON.stringify(d));
         return <tr key={m.id}>
           <td><strong className="cell-title">{m.id}</strong><small className="cell-muted">{m.baseModel} · {m.protocol === 'messages' ? 'Messages' : 'Responses'}</small>{ready(m) ? <span className="pill ok tiny">可生成</span> : <span className="pill warn tiny">信息不全</span>}</td>
           <td className="num"><input className="num-input" aria-label={`${m.id} 最大输入`} inputMode="numeric" placeholder="未知" value={d.input} onChange={e => set(m.id, { ...d, input: e.target.value })} /></td>
           <td className="num"><input className="num-input" aria-label={`${m.id} 最大输出`} inputMode="numeric" placeholder="未知" value={d.output} onChange={e => set(m.id, { ...d, output: e.target.value })} /></td>
           <td>{triSelect(m, d, 'tools', '工具调用')}</td><td>{triSelect(m, d, 'vision', '图片输入')}</td><td>{triSelect(m, d, 'reasoning', '推理')}</td>
-          <td>{m.overridden ? <span className="pill tiny">Portal 设置</span> : <span className="cell-muted">配置文件</span>}</td>
+          <td>{m.overridden ? <span className="pill tiny">Portal 设置</span> : m.catalog ? <a className="pill tiny ok" href={m.catalog.sourceUrl} target="_blank" rel="noreferrer" title={`按官方文档自动填写：${m.catalog.fields.map(f => fieldLabel[f] ?? f).join('、')}（匹配 ${m.catalog.matched}，${m.catalog.retrievedAt} 获取）${m.catalog.inputDerived ? '；最大输入 = 上下文 − 最大输出' : ''}`}>官方文档</a> : <span className="cell-muted">配置文件</span>}</td>
           <td><div className="row-actions">
             {importable && <button className="button small ghost" title={`${importable.label} 现有条目：输入 ${fmt(importable.v!.input)}，输出 ${fmt(importable.v!.output)}`} onClick={() => set(m.id, draftOf({ limits: { input: importable.v!.input, output: importable.v!.output }, capabilities: { tools: importable.v!.tools, vision: importable.v!.vision, reasoning: importable.v!.reasoning } }))}>从 {importable.label} 导入</button>}
             {changed && <button className="button small" disabled={!valid || busy === m.id} onClick={() => void save(m, { limits: { input: d.input.trim() ? Number(d.input) : null, output: d.output.trim() ? Number(d.output) : null }, capabilities: { tools: untri(d.tools), vision: untri(d.vision), reasoning: untri(d.reasoning) } })}>保存</button>}

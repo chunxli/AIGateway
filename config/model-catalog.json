@@ -1,0 +1,40 @@
+[
+  {
+    "baseModels": ["claude-opus-5-5", "claude-opus-5-5-fast", "claude-opus-5", "claude-opus-4-7"],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": { "tools": true, "vision": true, "reasoning": true },
+    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Claude models in Microsoft Foundry: 1M context / 128K max output; text and image input; tool calling; adaptive thinking."
+  },
+  {
+    "baseModels": ["claude-sonnet-5-5"],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": { "tools": true, "vision": true, "reasoning": true },
+    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Claude models in Microsoft Foundry: 1M context / 128K max output; high-resolution image input; adaptive thinking."
+  },
+  {
+    "baseModels": ["claude-opus-4-5"],
+    "contextWindow": 200000,
+    "maxOutput": 64000,
+    "capabilities": { "tools": true, "vision": true, "reasoning": true },
+    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Claude Opus 4.5 in Microsoft Foundry: 200K context / 64K max output; text and image input; tool calling."
+  },
+  {
+    "baseModels": ["gpt-6.3-astra"],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": { "tools": true, "vision": true, "reasoning": true },
+    "protocols": ["responses"],
+    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-63",
+    "retrievedAt": "2026-12-28",
+    "note": "GPT-6.3 (2026-12-11): 1,050,000 context = 922,000 input + 128,000 output; text and image input; function tools on the Responses API only; reasoning_effort none unsupported."
+  }
+]

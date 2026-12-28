@@ -8,6 +8,7 @@ import { syncCli, syncVscode, type ClientTarget } from '../src/client-sync.ts';
 import { createGateway, devAuthenticator } from '../src/gateway.ts';
 import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
 import { ModelOverrides } from '../src/model-overrides.ts';
+import { fillFromCatalog, loadCatalog, matchCatalog } from '../src/model-catalog.ts';
 
 const closers: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); });
@@ -140,5 +141,46 @@ describe('Portal client setup', () => {
     await portal('POST', '/portal/api/models/mock-claude/client-settings', { reset: true });
     expect({ limits: original.limits, capabilities: original.capabilities }).toEqual(originalValues);
     expect((await portal('GET', '/portal/api/status')).json().models.find((m: { id: string }) => m.id === 'mock-claude').overridden).toBe(false);
+  });
+});
+
+describe('published model catalog', () => {
+  it('loads the shipped catalog and matches deployment-style names to the longest known model', async () => {
+    const catalog = await loadCatalog();
+    expect(catalog.length).toBeGreaterThan(0);
+    expect(matchCatalog(catalog, 'claude-opus-5-5', 'messages')).toMatchObject({ limits: { input: 872000, output: 128000 }, capabilities: { tools: true, vision: true, reasoning: true }, inputDerived: true, matched: 'claude-opus-5-5' });
+    expect(matchCatalog(catalog, 'claude-opus-5-5-fast', 'messages')!.matched).toBe('claude-opus-5-5-fast');
+    expect(matchCatalog(catalog, 'Claude-Sonnet-5-5', 'messages')!.limits).toEqual({ input: 872000, output: 128000 });
+    expect(matchCatalog(catalog, 'gpt-6.3-astra-1', 'responses')).toMatchObject({ limits: { input: 922000, output: 128000 }, capabilities: { tools: true }, inputDerived: false, matched: 'gpt-6.3-astra' });
+    expect(matchCatalog(catalog, 'gpt-6.3-astra-2026-12-11', 'responses')!.matched).toBe('gpt-6.3-astra');
+    // Capabilities published for the Responses API do not carry over to another protocol.
+    expect(matchCatalog(catalog, 'gpt-6.3-astra', 'messages')!.capabilities).toEqual({ tools: null, vision: null, reasoning: null });
+    for (const unknownName of ['gpt-6.3', 'gpt-6.3-astra-mini', 'claude-opus-5-5x', 'mock-claude']) expect(matchCatalog(catalog, unknownName, 'responses')).toBeNull();
+    expect(catalog.every(e => e.sourceUrl.startsWith('https://learn.microsoft.com/'))).toBe(true);
+  });
+
+  it('fills only unknown values, keeps explicit ones, and yields to Portal settings until reset', async () => {
+    const catalog = await loadCatalog();
+    const c = await loadConfig();
+    const m = c.models[0]!;
+    Object.assign(m, { baseModel: 'claude-sonnet-5-5', limits: { input: null, output: 500 }, capabilities: { tools: true, vision: null, reasoning: false } });
+    const probe = structuredClone(m);
+    expect(fillFromCatalog(probe, catalog)).toMatchObject({ fields: ['input', 'vision'], inputDerived: true });
+    expect(probe.limits).toEqual({ input: 872000, output: 500 });
+    expect(probe.capabilities).toEqual({ tools: true, vision: true, reasoning: false });
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-catalog-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const overrides = await ModelOverrides.load(c, join(directory, 's.json'), catalog);
+    expect(m.limits.input).toBe(872000);
+    expect(overrides.catalogFill(m.id)!.fields).toEqual(['input', 'vision']);
+    await overrides.set(m.id, { limits: { input: 1000, output: 100 }, capabilities: { tools: true, vision: false, reasoning: false } });
+    expect(overrides.catalogFill(m.id)).toBeNull();
+    expect(m.limits).toEqual({ input: 1000, output: 100 });
+    await overrides.set(m.id, { reset: true });
+    expect(m.limits).toEqual({ input: 872000, output: 500 });
+    expect(overrides.catalogFill(m.id)!.fields).toEqual(['input', 'vision']);
+    const added = { ...structuredClone(c.models[1]!), id: 'late', baseModel: 'gpt-6.3-astra-1', limits: { input: null, output: null }, capabilities: { tools: null, vision: null, reasoning: null } };
+    overrides.adopt(added);
+    expect(added).toMatchObject({ limits: { input: 922000, output: 128000 }, capabilities: { tools: true, vision: true, reasoning: true } });
   });
 });

@@ -151,14 +151,14 @@ export function createGateway(options: GatewayOptions) {
     defaultConnectionAuth: connections?.all().find(c => c.id === 'default')?.auth,
     connectionsCount: connections ? connections.all().length : null,
     quota: options.guard?.snapshot() ?? null, compatibility: compatibilitySettings.snapshot(), prices,
-    features: { paging: true, rateLimit: true, maintenance: !!options.maintenance, inventory: !!options.inventory, benchmark: true, connections: !!connections, discover: !!connections, capture: true, clientSetup: true, reconcile: !!(options.costs && options.inventory), defaultConnectionSwitch: !!connections, quickAdd: !!(options.registry && options.inventory), costs: !!options.costs },
+    features: { paging: true, rateLimit: true, maintenance: !!options.maintenance, inventory: !!options.inventory, benchmark: true, connections: !!connections, discover: !!connections, modelCatalog: !!options.overrides, capture: true, clientSetup: true, reconcile: !!(options.costs && options.inventory), defaultConnectionSwitch: !!connections, quickAdd: !!(options.registry && options.inventory), costs: !!options.costs },
     costAlerts: options.costs?.alerts() ?? [],
     // Browser-login connections that serve models but are not signed in: calls to those models fail with 401.
     signInRequired: (connections?.list() ?? []).filter(c => c.auth === 'browser' && c.status.state !== 'connected')
       .map(c => ({ connectionId: c.id, label: c.label, state: c.status.state, models: config.models.filter(m => (m.connection ?? 'default') === c.id).map(m => m.id) }))
       .filter(c => c.models.length),
     spooled: spool?.pending ?? 0,
-    models: config.models.map(m => ({ id: m.id, protocol: m.protocol, baseModel: m.baseModel, version: m.version, deployment: m.deployment, resource: m.resource, capabilities: m.capabilities,     limits: m.limits, stateful: m.stateful, connection: m.connection ?? 'default', source: options.registry?.isAdded(m.id) ? 'portal' : 'config', overridden: !!options.overrides?.has(m.id), thinkingBinding: supportsThinkingBinding(m), thinkingRecovery: supportsThinkingBinding(m) && compatibilitySettings.enabledFor(m.id) })),
+    models: config.models.map(m => ({ id: m.id, protocol: m.protocol, baseModel: m.baseModel, version: m.version, deployment: m.deployment, resource: m.resource, capabilities: m.capabilities,     limits: m.limits, stateful: m.stateful, connection: m.connection ?? 'default', source: options.registry?.isAdded(m.id) ? 'portal' : 'config', overridden: !!options.overrides?.has(m.id), catalog: options.overrides?.catalogFill(m.id) ?? null, thinkingBinding: supportsThinkingBinding(m), thinkingRecovery: supportsThinkingBinding(m) && compatibilitySettings.enabledFor(m.id) })),
   }));
       app.post('/portal/api/compatibility', async request => ({ compatibility: await compatibilitySettings.update(request.body, config.models.map(m => m.id)) }));
   app.post('/portal/api/quota', async request => {
@@ -186,10 +186,16 @@ export function createGateway(options: GatewayOptions) {
     if (!t) throw new GatewayError(404, 'client_not_found', 'Unknown client.');
     return t;
   };
+  app.get('/portal/api/model-catalog/match', async request => {
+    const q = object(request.query);
+    const protocol = q.protocol === 'messages' || q.protocol === 'responses' ? q.protocol : null;
+    if (typeof q.baseModel !== 'string' || !protocol) throw new GatewayError(400, 'invalid_request', 'baseModel and protocol (messages or responses) are required.');
+    return { match: options.overrides?.match(q.baseModel, protocol) ?? null };
+  });
   app.post('/portal/api/models/:id/client-settings', async request => {
     if (!options.overrides) throw new GatewayError(409, 'model_settings_unavailable', 'Model settings are not configured.');
     const m = await options.overrides.set(param(request), request.body);
-    return { model: { id: m.id, limits: m.limits, capabilities: m.capabilities, overridden: options.overrides.has(m.id) } };
+    return { model: { id: m.id, limits: m.limits, capabilities: m.capabilities, overridden: options.overrides.has(m.id), catalog: options.overrides.catalogFill(m.id) } };
   });
   app.get('/portal/api/clients', async () => ({ clients: await Promise.all(clientTargets().map(t => planClient(t, config))) }));
   app.post('/portal/api/clients/apply', async request => {
@@ -280,6 +286,8 @@ export function createGateway(options: GatewayOptions) {
   app.post('/portal/api/models', async request => {
     if (!options.registry) throw new GatewayError(409, 'registry_unavailable', 'Adding models needs Azure mode.');
     const model = await options.registry.addFromInventory(needInventory(), request.body);
+    // Limits and capabilities left blank are filled from the official model catalog when known.
+    options.overrides?.adopt(model);
     // Client files are not edited from here; the Portal shows entries for the user to merge.
     const generated = clientConfigs({ ...config, models: [model] });
     return { model, clients: { vscode: generated.vscode[0]!.models[0] ?? null, cli: generated.cli.models[0] ?? null, warnings: generated.warnings } };

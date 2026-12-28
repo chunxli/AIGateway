@@ -69,6 +69,19 @@ set on the same page (**模型参数**), kept in `.local/model-settings-<mode>.j
 rewriting the config file, reset to the config values, or explicitly imported from
 the values already present in a client file. They are never guessed.
 
+Known models are filled automatically from `config/model-catalog.json`, a list of
+published specifications (context window, max output, image input, tool calling,
+reasoning) with the Microsoft Learn source URL and retrieval date of each entry. A
+deployment-style suffix (`gpt-6.3-astra-1`) matches its model; the longest known name
+wins and unknown names are not matched. Only values the configuration leaves unknown
+are filled; values set in the configuration or on the Portal always win, and resetting
+a Portal value brings back the catalog value. When the documentation gives only a
+context window, max input is derived as context window minus max output, and the
+Portal says so. Capabilities published for one protocol (for example, tools on the
+Responses API only) are not applied to another. The quick-add dialog is prefilled
+from the same catalog. Update the catalog when Microsoft Learn changes; a deployment's
+quota or policy can still be lower than the published limits.
+
 ## Confirmed merge utility
 
 ```powershell

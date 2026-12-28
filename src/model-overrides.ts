@@ -2,6 +2,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Config, Model } from './config.ts';
 import { GatewayError } from './providers.ts';
+import { fillFromCatalog, matchCatalog, type CatalogEntry, type CatalogFill, type CatalogValues } from './model-catalog.ts';
 
 const flag = z.boolean().nullable();
 const limit = z.number().int().positive().max(100_000_000).nullable();
@@ -16,22 +17,33 @@ const fileSchema = z.object({ models: z.record(z.string(), entrySchema) }).stric
  * Operator-confirmed context limits and capabilities set from the Portal, kept in a local overlay so
  * the hand-written configuration is never rewritten. Values are entered or explicitly imported by the
  * user; nothing is guessed. Resetting restores the configuration file's values.
+ * Values the configuration leaves unknown are filled from the published model catalog (official
+ * documentation), recorded with their source; explicit configuration or Portal values always win.
  */
 export class ModelOverrides {
   private readonly config: Config;
   private readonly path: string;
   private entries: Record<string, Entry> = {};
   private readonly original = new Map<string, Entry>();
-  constructor(config: Config, path: string) { this.config = config; this.path = path; }
-  static async load(config: Config, path: string): Promise<ModelOverrides> {
-    const o = new ModelOverrides(config, path);
+  private readonly catalog: readonly CatalogEntry[];
+  private readonly fills = new Map<string, CatalogFill>();
+  constructor(config: Config, path: string, catalog: readonly CatalogEntry[] = []) { this.config = config; this.path = path; this.catalog = catalog; }
+  static async load(config: Config, path: string, catalog: readonly CatalogEntry[] = []): Promise<ModelOverrides> {
+    const o = new ModelOverrides(config, path, catalog);
     try { o.entries = fileSchema.parse(JSON.parse(await readFile(path, 'utf8'))).models; }
     catch (e) { if (!(e instanceof Error && 'code' in e && e.code === 'ENOENT')) throw e; }
     for (const m of config.models) o.remember(m);
     for (const [id, entry] of Object.entries(o.entries)) { const m = config.models.find(x => x.id === id); if (m) apply(m, entry); }
+    for (const m of config.models) if (!o.has(m.id)) o.fill(m);
     return o;
   }
   has(id: string): boolean { return id in this.entries; }
+  /** Which fields were filled from the official catalog for a model, and from where. */
+  catalogFill(id: string): CatalogFill | null { return this.fills.get(id) ?? null; }
+  match(baseModel: string, protocol: Model['protocol']): CatalogValues | null { return matchCatalog(this.catalog, baseModel, protocol); }
+  /** For models added while running (for example from the inventory). */
+  adopt(model: Model): void { this.remember(model); if (!this.has(model.id)) this.fill(model); }
+  private fill(model: Model) { const f = fillFromCatalog(model, this.catalog); if (f) this.fills.set(model.id, f); else this.fills.delete(model.id); }
 
   async set(id: string, value: unknown): Promise<Model> {
     const model = this.config.models.find(m => m.id === id);
@@ -44,6 +56,7 @@ export class ModelOverrides {
     if (reset) delete next[id]; else next[id] = parsed!.data!;
     await this.save(next);
     apply(model, reset ? this.original.get(id)! : parsed!.data!);
+    if (reset) this.fill(model); else this.fills.delete(id);
     return model;
   }
 

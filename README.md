@@ -158,7 +158,8 @@ before capture existed, or while it was off, show no body.
 - **客户端接入**: one-click, previewed and confirmed update of VS Code Copilot Chat
   (`chatLanguageModels.json`) and GitHub Copilot CLI (`providers.json`) with the
   Gateway's models, touching only Gateway-owned entries and backing up first; plus
-  per-model limits/capabilities used to generate them. See
+  per-model limits/capabilities used to generate them, filled automatically for known
+  models from official documentation (`config/model-catalog.json`). See
   [client setup](docs/client-setup.md#one-click-setup-from-the-portal).
 
 - **数据管理**: retention period (days, or keep forever; applied at startup and

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon, Switch } from '../ui';
-import { api, describeError, post, type Ctx } from '../lib';
+import { api, describeError, post, type CatalogMatch, type Ctx } from '../lib';
 import { AddSubscription, AUTOSYNC_KEY } from './AddSubscription';
 
 type Deployment = { name: string; model: string | null; version: string | null; format: string | null; sku: string | null; capacity: number | null; state: string | null; versionUpgrade: string | null; configured: string[] };
@@ -276,6 +276,18 @@ function QuickAdd({ ctx, account, deployment, onClose, onAdded }: { ctx: Ctx; ac
   const [form, setForm] = useState({ id: deployment.name, protocol: inferred, input: '', output: '', vision: false, reasoning: inferred === 'messages' });
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<ClientSnippets | null>(null);
+  const [match, setMatch] = useState<CatalogMatch | null>(null);
+  // Prefill limits and capabilities from the published model catalog for this model and protocol.
+  useEffect(() => {
+    if (!ctx.status.features?.modelCatalog || !form.protocol) { setMatch(null); return; }
+    let active = true;
+    void api<{ match: CatalogMatch | null }>(`/portal/api/model-catalog/match?${new URLSearchParams({ baseModel: base, protocol: form.protocol })}`, ctx.token).then(r => {
+      if (!active) return;
+      setMatch(r.match);
+      if (r.match) { const m = r.match; setForm(f => ({ ...f, input: m.limits.input == null ? f.input : String(m.limits.input), output: m.limits.output == null ? f.output : String(m.limits.output), vision: m.capabilities.vision ?? f.vision, reasoning: m.capabilities.reasoning ?? f.reasoning })); }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [form.protocol]);
   const invalidLimit = [form.input, form.output].some(v => v.trim() !== '' && !(Number.isInteger(Number(v)) && Number(v) > 0));
   async function submit() {
     setBusy(true);
@@ -309,7 +321,9 @@ function QuickAdd({ ctx, account, deployment, onClose, onAdded }: { ctx: Ctx; ac
       <Switch checked={form.vision} onChange={vision => setForm({ ...form, vision })}>图片输入</Switch>
       <Switch checked={form.reasoning} onChange={reasoning => setForm({ ...form, reasoning })}>推理 / thinking</Switch>
     </div>
-    <p className="muted small">上限与能力请按该模型官方文档填写；留空表示未知，不会被猜测。端点由资源子域名推导：<code>https://{account.subdomain ?? '?'}.services.ai.azure.com/{form.protocol === 'messages' ? 'anthropic' : 'openai'}/v1/{form.protocol || '…'}</code>。加入后不会发起任何模型调用。</p>
+    {match ? <div className="banner"><Icon name="check" size={16} /><div>已按官方文档自动填写（匹配 <code>{match.matched}</code>，{match.retrievedAt} 获取）{match.inputDerived ? '；文档只给出上下文窗口与最大输出，最大输入按“上下文 − 最大输出”计算' : ''}。<a href={match.sourceUrl} target="_blank" rel="noreferrer">查看来源</a></div></div>
+      : form.protocol && ctx.status.features?.modelCatalog && <p className="muted small">内置目录中没有该模型的公开参数，请按官方文档填写。</p>}
+    <p className="muted small">上限与能力可修改；留空表示未知，不会被猜测。端点由资源子域名推导：<code>https://{account.subdomain ?? '?'}.services.ai.azure.com/{form.protocol === 'messages' ? 'anthropic' : 'openai'}/v1/{form.protocol || '…'}</code>。加入后不会发起任何模型调用。</p>
     <div className="modal-actions"><button className="button ghost" onClick={onClose}>取消</button><button className="primary" disabled={busy || !form.id.trim() || !form.protocol || invalidLimit || !account.subdomain} onClick={() => void submit()}>{busy ? '添加中…' : '加入 Gateway'}</button></div>
   </Dialog>;
 }
