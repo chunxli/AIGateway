@@ -7,19 +7,25 @@ This project does not replace or modify another proxy.
 
 ## Quick start (Windows, PowerShell)
 
-Paste into PowerShell on a new machine. Nothing needs to be filled in. The repository is
-private, so `gh auth login` must use a GitHub account that has access.
+On a new machine, download [`scripts/install.ps1`](scripts/install.ps1) (open it on GitHub
+while signed in, then **Download raw file**) and run it. Nothing needs to be filled in:
 
 ```powershell
-winget install --id OpenJS.NodeJS.LTS -e     # Node.js 24 or later (skip if installed)
-winget install --id GitHub.cli -e            # skip if installed; then open a new PowerShell window
-gh auth login
-gh repo clone chunxli/AIGateway "$HOME\AIGateway"
-Set-Location "$HOME\AIGateway"
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install.ps1"
 ```
 
-The installer runs `npm ci` and the build, creates the private, git-ignored
+Every step is skipped when it is already done:
+
+1. Node.js 24+, Git and GitHub CLI are installed with winget if missing (Node is upgraded
+   if older than 24); no new window is needed.
+2. GitHub access: any GitHub CLI account already signed in that can read this private
+   repository is used (without switching the active account); otherwise the browser
+   sign-in opens.
+3. The repository is cloned to `%USERPROFILE%\AIGateway` (`-InstallDir` to change), or
+   updated with `git pull` if it is already there. Run from inside a clone
+   (`.\scripts\install.ps1`), the clone itself is used.
+
+Then it runs `npm ci` and the build, creates the private, git-ignored
 `config\gateway.local.json` (Azure mode, no subscriptions or models yet), registers the
 start-at-Windows-sign-in task, starts the Gateway, copies the local Portal key to the
 clipboard and opens http://127.0.0.1:4317/portal/. It creates no Azure resources and
@@ -35,8 +41,9 @@ makes no model calls. Then, in the Portal (paste the key to sign in):
 Options: `-Mock` (try it without Azure or cost), `-Port <n>`, `-NoAutostart`,
 `-NoStart`, `-NoBrowser`, and `-TenantId`/`-SubscriptionId` to pre-configure a default
 subscription that uses the local Azure CLI login. Running the installer again updates
-dependencies and the build and keeps the existing config. To update later: `git pull`,
-then run the installer again and restart the Gateway.
+dependencies and the build and keeps the existing config. To update later, run the
+downloaded installer again (it pulls the latest code), or `git pull` and `.\scripts\install.ps1`
+inside the clone, then restart the Gateway.
 
 Autostart is a per-user Task Scheduler task registered on the machine where the
 installer runs; it is not part of the repository. Each new machine needs the
