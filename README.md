@@ -46,8 +46,13 @@ Options: `-Mock` (try it without Azure or cost), `-Port <n>`, `-NoAutostart`,
 `-NoStart`, `-NoBrowser`, and `-TenantId`/`-SubscriptionId` to pre-configure a default
 subscription that uses the local Azure CLI login. Running the installer again updates
 dependencies and the build and keeps the existing config. To update later, run the
-downloaded installer again (it pulls the latest code), or `git pull` and `.\scripts\install.ps1`
-inside the clone, then restart the Gateway.
+quick-start command again, or `.\scripts\install.ps1` inside the clone: it pulls the latest
+code, stops the Gateway running from that folder, rebuilds and starts it again (a running
+Gateway keeps serving the old code until it is restarted).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\AIGateway\scripts\install.ps1" -NoBrowser
+```
 
 Autostart is a per-user Task Scheduler task registered on the machine where the
 installer runs; it is not part of the repository. Each new machine needs the

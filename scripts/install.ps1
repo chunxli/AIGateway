@@ -9,7 +9,9 @@
      private fork given with -Repo) GitHub CLI is installed and any signed-in account that can
      read the repository is reused, otherwise the browser sign-in opens (gh auth login).
   3. Repository: cloned to -InstallDir (default %USERPROFILE%\AIGateway), or updated with
-     git pull when it is already there. Run from inside a clone, the clone itself is used.
+     git pull when it is already there. Run from inside a clone, the clone itself is used and
+     updated with git pull --ff-only. A Gateway already running from that folder is stopped
+     before the update and started again afterwards.
   4. npm ci and build.
   5. config\gateway.local.json created if missing (never overwritten): Azure mode with no
      subscriptions or models; the Portal asks you to sign in to Azure and pick subscriptions.
@@ -136,6 +138,32 @@ if (-not $inRepo) {
 
 $root = $scriptRepo
 Set-Location -LiteralPath $root
+if ((Test-Path -LiteralPath (Join-Path $root '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+  Step 'Updating the code (git pull)'
+  $ErrorActionPreference = 'Continue'
+  $env:GIT_TERMINAL_PROMPT = '0'
+  & git -C $root pull --ff-only
+  if ($LASTEXITCODE -ne 0) { Write-Host '    Could not update (offline, local changes or sign-in needed); continuing with the current code.' -ForegroundColor Yellow }
+  Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+  $ErrorActionPreference = 'Stop'
+}
+# A Gateway already running from this folder keeps serving the old code (and old limits) until it is
+# restarted, so stop it before updating; it is started again below. It is identified by the PID it
+# writes to its lock files, so another program on the same port is never stopped.
+$wasRunning = $false
+$existingConfig = Join-Path $root 'config\gateway.local.json'
+if (Test-Path -LiteralPath $existingConfig) {
+  $runPort = (Get-Content -LiteralPath $existingConfig -Raw | ConvertFrom-Json).port
+  if (-not $runPort) { $runPort = 4317 }
+  $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $runPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  $lockPids = @(Get-ChildItem -LiteralPath (Join-Path $root '.local') -Filter '*.lock' -ErrorAction SilentlyContinue | ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) } | Where-Object { $_ } | ForEach-Object { $_.Trim() })
+  if ($listener -and ($lockPids -contains [string]$listener.OwningProcess)) {
+    Step "Stopping the running Gateway (PID $($listener.OwningProcess)) to update it"
+    Stop-Process -Id $listener.OwningProcess
+    Wait-Process -Id $listener.OwningProcess -Timeout 15 -ErrorAction SilentlyContinue
+    $wasRunning = $true
+  }
+}
 Step 'Installing dependencies (npm ci)'
 & npm.cmd ci --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { Fail 'npm ci failed.' }
@@ -182,6 +210,11 @@ if (-not $NoAutostart) {
   if ($LASTEXITCODE -ne 0) { Fail 'Could not register the logon task.' }
 }
 
+if ($NoStart -and $wasRunning) {
+  Step 'Restarting the Gateway that was running before the update'
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\start-gateway.ps1')
+  if ($LASTEXITCODE -ne 0) { Fail 'The Gateway did not start; see .local\autostart.log and .local\gateway.err.log.' }
+}
 if (-not $NoStart) {
   Step 'Starting the Gateway'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\start-gateway.ps1')
