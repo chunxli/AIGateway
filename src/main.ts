@@ -17,7 +17,7 @@ import { ModelRegistry } from './model-registry.ts';
 import { CostMonitor } from './costs.ts';
 import { CaptureStore } from './capture.ts';
 import { ModelOverrides } from './model-overrides.ts';
-import { loadCatalog } from './model-catalog.ts';
+import { ModelCatalogStore } from './model-docs.ts';
 
 const config = await loadConfig();
 if (process.env.NODE_ENV === 'production') throw new Error('Local MVP cannot run as a production identity service');
@@ -74,13 +74,14 @@ try {
     timers.forEach(t => t.unref());
   }
   // After Portal-added models are merged, so their confirmed limits apply too.
-  const overrides = await ModelOverrides.load(config, join('.local', `model-settings-${config.mode}.json`), await loadCatalog());
+  const catalog = await ModelCatalogStore.load(process.env.GATEWAY_MODEL_CATALOG ?? join('config', 'model-catalog.json'), join('.local', 'model-catalog.local.json'));
+  const overrides = await ModelOverrides.load(config, join('.local', `model-settings-${config.mode}.json`), catalog.entries());
   const capture = await CaptureStore.load({ db, settingsPath: join('.local', 'capture-settings.json') });
   const cleanCaptures = async () => { const n = await capture.cleanup(); if (n) console.log(`Capture retention removed ${n} stored request bodies.`); };
   await cleanCaptures().catch(() => console.error('Capture cleanup failed.'));
   timers.push(setInterval(() => { void cleanCaptures().catch(() => {}); }, 3600_000));
   timers.forEach(t => t.unref());
-  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, authenticator: devAuthenticator(await localSecret()), logger: true });
+  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, catalog, authenticator: devAuthenticator(await localSecret()), logger: true });
   process.once('SIGINT', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
   process.once('SIGTERM', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
   await app.listen({ host: '127.0.0.1', port: config.port });

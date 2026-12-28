@@ -16,6 +16,30 @@ const fieldLabel: Record<string, string> = { input: '最大输入', output: '最
 const ready = (m: Model) => m.capabilities.tools === true && m.limits.input != null && m.limits.output != null;
 
 /** Context limits and capabilities the client entries are generated from; confirmed by the user, never guessed. */
+type CatalogState = { bundled: number; local: number; total: number; updatedAt: string | null; refreshing: boolean; sources: string[] };
+type RefreshResult = CatalogState & { added: string[]; changed: string[]; updatedModels: string[]; unmatched: string[] };
+
+/** Catalog status and the one-click refresh from Microsoft Learn. */
+function CatalogBar({ ctx, onRefreshed }: { ctx: Ctx; onRefreshed: () => void }) {
+  const [state, setState] = useState<CatalogState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<RefreshResult | null>(null);
+  useEffect(() => { void api<CatalogState>('/portal/api/model-catalog', ctx.token).then(setState).catch(() => {}); }, [ctx.token]);
+  if (!state) return null;
+  async function refresh() {
+    setBusy(true);
+    try { const r = await post<RefreshResult>('/portal/api/model-catalog/refresh', ctx.token); setResult(r); setState(r); await ctx.reload(); onRefreshed(); }
+    catch (e) { ctx.setError(describeError(e)); }
+    finally { setBusy(false); }
+  }
+  return <div className="catalog-bar">
+    <span><Icon name="models" size={15} /> 模型目录：{state.total} 个模型{state.updatedAt ? `，${new Date(state.updatedAt).toLocaleString()} 从官方文档更新` : `（随 Gateway 内置）`}</span>
+    <span className="spacer" />
+    <button className="button small" disabled={busy} title={`读取 Microsoft Learn 上的模型说明页（${state.sources.length} 页，公开内容，无需登录），解析上下文、输出上限与能力`} onClick={() => void refresh()}><Icon name="refresh" size={14} />{busy ? '正在读取官方文档…' : '从官方文档更新'}</button>
+    {result && <div className="catalog-result">已读取 {result.total} 个模型{result.added.length ? `，新增 ${result.added.length} 个` : ''}{result.changed.length ? `，${result.changed.length} 个参数有变化` : ''}。{result.updatedModels.length ? `已更新：${result.updatedModels.join('、')}。` : '你的模型参数没有变化。'}{result.unmatched.length ? ` 官方文档中仍未找到：${result.unmatched.join('、')}（请手动填写）。` : ''}</div>}
+  </div>;
+}
+
 function ModelSettings({ ctx, sources, onSaved }: { ctx: Ctx; sources: { label: string; existing: Record<string, Existing> }[]; onSaved: () => void }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState('');
@@ -31,6 +55,7 @@ function ModelSettings({ ctx, sources, onSaved }: { ctx: Ctx; sources: { label: 
     <select aria-label={`${m.id} ${label}`} value={d[key]} onChange={e => set(m.id, { ...d, [key]: e.target.value as Tri })}><option value="null">未知</option><option value="true">支持</option><option value="false">不支持</option></select>;
   return <section className="card table-card model-settings">
     <div className="panel-title"><div><h2>模型参数</h2><p>客户端条目据此生成：需要“工具调用=支持”且已填写输入/输出上限。已知模型按官方文档自动填写（来源列可点击查看），其余请手动填写或从客户端现有条目导入</p></div></div>
+    {ctx.status.features?.modelCatalog && <CatalogBar ctx={ctx} onRefreshed={onSaved} />}
     <table><thead><tr><th>模型</th><th className="num">最大输入 tokens</th><th className="num">最大输出 tokens</th><th>工具调用</th><th>图片输入</th><th>推理</th><th>来源</th><th /></tr></thead><tbody>
       {ctx.status.models.map(m => {
         const d = draft(m);

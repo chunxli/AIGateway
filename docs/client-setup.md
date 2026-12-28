@@ -79,8 +79,19 @@ a Portal value brings back the catalog value. When the documentation gives only 
 context window, max input is derived as context window minus max output, and the
 Portal says so. Capabilities published for one protocol (for example, tools on the
 Responses API only) are not applied to another. The quick-add dialog is prefilled
-from the same catalog. Update the catalog when Microsoft Learn changes; a deployment's
-quota or policy can still be lower than the published limits.
+from the same catalog. A deployment's quota or policy can still be lower than the
+published limits.
+
+The catalog is generated from three fixed, public Microsoft Learn pages (Foundry
+Models sold by Azure, Claude models, Foundry Models from partners and community), read
+as Markdown: `npm run catalog:update` rewrites `config/model-catalog.json`. For each
+model the newest listed version is used; rows from several pages are merged, the first
+value found for each field winning; retired models and models that do not output text
+(embeddings, images, audio) are skipped. In the Portal, **从官方文档更新** (客户端接入 →
+模型参数) and **从官方文档查找** (加入 Gateway) do the same at run time and keep the
+result in `.local/model-catalog.local.json`, which takes precedence over the bundled
+file; models whose values were not set by hand are updated immediately. Nothing changes
+unless every page was read, and no Azure call or credential is involved.
 
 ## Confirmed merge utility
 

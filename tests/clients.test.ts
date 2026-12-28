@@ -9,6 +9,7 @@ import { createGateway, devAuthenticator } from '../src/gateway.ts';
 import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
 import { ModelOverrides } from '../src/model-overrides.ts';
 import { fillFromCatalog, loadCatalog, matchCatalog } from '../src/model-catalog.ts';
+import { DOC_SOURCES, ModelCatalogStore, parseModelPage, toCatalog } from '../src/model-docs.ts';
 
 const closers: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); });
@@ -182,5 +183,94 @@ describe('published model catalog', () => {
     const added = { ...structuredClone(c.models[1]!), id: 'late', baseModel: 'gpt-6.3-astra-1', limits: { input: null, output: null }, capabilities: { tools: null, vision: null, reasoning: null } };
     overrides.adopt(added);
     expect(added).toMatchObject({ limits: { input: 922000, output: 128000 }, capabilities: { tools: true, vision: true, reasoning: true } });
+  });
+});
+
+const azurePage = [
+  '## GPT-9', '', '### Capabilities', '',
+  '| Model ID | Description | Context Window | Max Output Tokens | Training Data (up to) |', '| --- | --- | --- | --- | --- |',
+  '| `gpt-9-zeta` (2027-01-01) | - Reasoning - Text and image input with text output.  - Functions, tools, and parallel tool calling (Responses API only). | 1,050,000 Input: 922,000Output: 128,000 | 128,000 | May 2026 |',
+  '| `gpt-9-zeta` (2026-06-01) | - Older version. | 128,000 Input: 111,616  Output: 16,384 | 16,384 | 2025 |',
+  '| `gpt-9-mini` (2027-01-01) | - Chat Completions API.  - Functions, tools, and parallel tool calling. | 400,000Input: 272,000Output: 128,000 | 128,000 | May 2026 |',
+  '| `gpt-8-old` (2026-01-01)**Retired June 29, 2026** | Historical specifications. | 128,000 | 16,384 | 2025 |',
+  '', '## DeepSeek models sold by Azure', '',
+  '| Model | Type | Capabilities |', '| --- | --- | --- |',
+  '| `DeepSeek-V9` | chat-completion  (with reasoning content) | - **Input:** text (1,000,000 tokens)  - **Output:** text (384,000 tokens)  - **Languages:**`en` - **Tool calling:** Yes  - **Response formats:** Text |',
+  '| `embed-v-9` | embeddings | - **Input:** text (512 tokens)  - **Output:** Vector (1024 dim.) |',
+  '| `FLUX.9` | **Image generation** | - **Input:** text (5,000 tokens)  - **Output:** One Image  - **Tool calling:** No |',
+  '| `Llama-9` | chat-completion | - **Input:** text and images (1M tokens)  - **Output:** text (1M tokens)  - **Tool calling:** No |',
+].join('\n');
+const claudePage = [
+  '## Available Claude models', '',
+  '| Model | Availability | Context window / Max output | Key capabilities | Best for |', '| --- | --- | --- | --- | --- |',
+  '| `claude-zeta-9` | - Hosted on Azure: GA | 1M / 128K | - Adaptive thinking<br>- Coding | - Agents |',
+].join('\n');
+const partnerPage = [
+  '## Anthropic', '',
+  '| Model | Type | Capabilities | Offer availability region |', '| --- | --- | --- | --- |',
+  '| `claude-zeta-9` | Messages | - **Input:** text, image, and code  - **Output:** text (128,000 max tokens)  - **Context window:** 1,000,000  - **Tool calling:** Yes (file search) | Regions |',
+  '', '| **Model** | **Version** | **eastus** |', '| --- | --- | --- |', '| claude-zeta-9 | 1 | ✅ |',
+].join('\n');
+const docsFetcher = (pages: Record<string, string>, failing?: string) => (async (input: string | URL | Request) => {
+  const url = String(input).replace('?accept=text/markdown', '');
+  if (url === failing) return new Response('down', { status: 503 });
+  return new Response(pages[url] ?? '', { status: pages[url] ? 200 : 404 });
+}) as typeof fetch;
+const allPages = { [DOC_SOURCES[0]]: azurePage, [DOC_SOURCES[1]]: claudePage, [DOC_SOURCES[2]]: partnerPage };
+
+describe('reading model specifications from Microsoft Learn', () => {
+  it('parses the different table layouts, skips non-text and retired models, and merges rows per model', () => {
+    const rows = [...parseModelPage(azurePage, DOC_SOURCES[0]), ...parseModelPage(claudePage, DOC_SOURCES[1]), ...parseModelPage(partnerPage, DOC_SOURCES[2])];
+    const catalog = toCatalog(rows, '2027-01-02');
+    const by = Object.fromEntries(catalog.map(e => [e.baseModels[0], e]));
+    expect(Object.keys(by).sort()).toEqual(['claude-zeta-9', 'deepseek-v9', 'gpt-9-mini', 'gpt-9-zeta', 'llama-9']);
+    expect(by['gpt-9-zeta']).toMatchObject({ contextWindow: 1050000, maxInput: 922000, maxOutput: 128000, capabilities: { tools: true, vision: true, reasoning: true }, protocols: ['responses'], sourceUrl: `${DOC_SOURCES[0]}#capabilities`, retrievedAt: '2027-01-02' });
+    expect(by['gpt-9-mini']).toMatchObject({ contextWindow: 400000, maxInput: 272000, maxOutput: 128000, capabilities: { tools: true, vision: null, reasoning: null } });
+    expect(by['gpt-9-mini']!.protocols).toBeUndefined();
+    expect(by['deepseek-v9']).toMatchObject({ maxInput: 1000000, maxOutput: 384000, capabilities: { tools: true, vision: false, reasoning: true } });
+    expect(by['llama-9']).toMatchObject({ maxInput: 1000000, maxOutput: 1000000, capabilities: { tools: false, vision: true } });
+    // The Claude page gives limits and thinking; the partner page adds image input.
+    expect(by['claude-zeta-9']).toMatchObject({ contextWindow: 1000000, maxOutput: 128000, capabilities: { tools: true, vision: true, reasoning: true } });
+    expect(matchCatalog(catalog, 'claude-zeta-9', 'messages')!.limits).toEqual({ input: 872000, output: 128000 });
+  });
+
+  it('refreshes from the docs into a local catalog that wins over the bundled one, and changes nothing on failure', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-docs-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    await writeFile(join(directory, 'bundled.json'), JSON.stringify([{ baseModels: ['gpt-9-zeta'], contextWindow: 100, maxOutput: 10, capabilities: { tools: null, vision: null, reasoning: null }, sourceUrl: 'https://learn.microsoft.com/x', retrievedAt: '2026-01-01' }]));
+    const failing = await ModelCatalogStore.load(join(directory, 'bundled.json'), join(directory, 'local.json'), docsFetcher(allPages, DOC_SOURCES[1]));
+    await expect(failing.refresh()).rejects.toMatchObject({ code: 'catalog_fetch_failed' });
+    expect(failing.state()).toMatchObject({ local: 0, updatedAt: null });
+    const store = await ModelCatalogStore.load(join(directory, 'bundled.json'), join(directory, 'local.json'), docsFetcher(allPages));
+    const result = await store.refresh();
+    expect(result.added.sort()).toEqual(['claude-zeta-9', 'deepseek-v9', 'gpt-9-mini', 'llama-9']);
+    expect(result.changed).toEqual(['gpt-9-zeta']);
+    expect(matchCatalog(store.entries(), 'gpt-9-zeta-1', 'responses')!.limits).toEqual({ input: 922000, output: 128000 });
+    const reloaded = await ModelCatalogStore.load(join(directory, 'bundled.json'), join(directory, 'local.json'));
+    expect(reloaded.state()).toMatchObject({ bundled: 1, local: 5, total: 5 });
+  });
+
+  it('applies a refresh to models from the Portal, leaving hand-set values alone', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-docs-gw-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const c = await loadConfig();
+    Object.assign(c.models[0]!, { baseModel: 'claude-zeta-9', limits: { input: null, output: null }, capabilities: { tools: true, vision: null, reasoning: null } });
+    Object.assign(c.models[1]!, { baseModel: 'gpt-9-zeta-1', limits: { input: null, output: null }, capabilities: { tools: null, vision: null, reasoning: null } });
+    await writeFile(join(directory, 'bundled.json'), '[]');
+    const catalog = await ModelCatalogStore.load(join(directory, 'bundled.json'), join(directory, 'local.json'), docsFetcher(allPages));
+    const overrides = await ModelOverrides.load(c, join(directory, 's.json'), catalog.entries());
+    await overrides.set('mock-gpt', { limits: { input: 5, output: 5 }, capabilities: { tools: true, vision: false, reasoning: false } });
+    const db = await openDatabase();
+    closers.push(() => db.close());
+    await migrate(db);
+    const app = createGateway({ config: c, ledger: new SqlLedger(db), overrides, catalog, clientTargets: () => [], authenticator: devAuthenticator('t') });
+    closers.push(() => app.close());
+    const portal = (method: 'GET' | 'POST', url: string) => app.inject({ method, url, headers: { authorization: 'Bearer t', host: `127.0.0.1:${c.port}`, ...(method === 'POST' ? { origin: `http://127.0.0.1:${c.port}` } : {}) } });
+    expect((await portal('GET', '/portal/api/model-catalog')).json()).toMatchObject({ total: 0, local: 0 });
+    const r = (await portal('POST', '/portal/api/model-catalog/refresh')).json();
+    expect(r).toMatchObject({ total: 5, updatedModels: ['mock-claude'], unmatched: [] });
+    const models = (await portal('GET', '/portal/api/status')).json().models;
+    expect(models.find((m: { id: string }) => m.id === 'mock-claude')).toMatchObject({ limits: { input: 872000, output: 128000 }, capabilities: { vision: true, reasoning: true }, catalog: { fields: ['input', 'output', 'vision', 'reasoning'] } });
+    expect(models.find((m: { id: string }) => m.id === 'mock-gpt')).toMatchObject({ limits: { input: 5, output: 5 }, overridden: true });
   });
 });

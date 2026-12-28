@@ -159,7 +159,8 @@ before capture existed, or while it was off, show no body.
   (`chatLanguageModels.json`) and GitHub Copilot CLI (`providers.json`) with the
   Gateway's models, touching only Gateway-owned entries and backing up first; plus
   per-model limits/capabilities used to generate them, filled automatically for known
-  models from official documentation (`config/model-catalog.json`). See
+  models from official documentation (`config/model-catalog.json`, about 100 models;
+  refreshable from Microsoft Learn with one click or `npm run catalog:update`). See
   [client setup](docs/client-setup.md#one-click-setup-from-the-portal).
 
 - **数据管理**: retention period (days, or keep forever; applied at startup and

@@ -456,3 +456,7 @@ tr.clickable:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 .tenant-block > p { margin: 10px 12px; }
 .picker-item.disabled { opacity: .65; cursor: default; }
 .picker-item > .pill { flex: 0 0 auto; }
+.catalog-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 20px 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; }
+.catalog-bar .spacer { flex: 1; }
+.catalog-bar > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.catalog-result { flex-basis: 100%; color: var(--text-2); font-size: 12px; }

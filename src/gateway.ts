@@ -15,6 +15,7 @@ import type { CostMonitor } from './costs.ts';
 import { clientConfigs } from './clients.ts';
 import { applyClient, defaultClientTargets, planClient, type ClientTarget } from './client-sync.ts';
 import type { ModelOverrides } from './model-overrides.ts';
+import type { ModelCatalogStore } from './model-docs.ts';
 import { CaptureStore } from './capture.ts';
 import { reconcile } from './reconcile.ts';
 import { month as costMonth } from './costs.ts';
@@ -63,6 +64,8 @@ export interface GatewayOptions {
   clientTargets?: () => ClientTarget[];
   /** Operator-confirmed limits and capabilities set from the Portal. */
   overrides?: ModelOverrides;
+  /** Bundled and locally refreshed model specifications from official documentation. */
+  catalog?: ModelCatalogStore;
 }
 export function createGateway(options: GatewayOptions) {
   if (process.env.NODE_ENV === 'production') throw new Error('Phase 1 dev authentication must not run in production');
@@ -191,6 +194,18 @@ export function createGateway(options: GatewayOptions) {
     const protocol = q.protocol === 'messages' || q.protocol === 'responses' ? q.protocol : null;
     if (typeof q.baseModel !== 'string' || !protocol) throw new GatewayError(400, 'invalid_request', 'baseModel and protocol (messages or responses) are required.');
     return { match: options.overrides?.match(q.baseModel, protocol) ?? null };
+  });
+  const needCatalog = () => { if (!options.catalog || !options.overrides) throw new GatewayError(409, 'catalog_unavailable', 'The model catalog is not configured.'); return { catalog: options.catalog, overrides: options.overrides }; };
+  app.get('/portal/api/model-catalog', async () => needCatalog().catalog.state());
+  /** Reads the fixed Microsoft Learn pages and applies the result to models whose values were not set by hand. */
+  app.post('/portal/api/model-catalog/refresh', async () => {
+    const { catalog, overrides } = needCatalog();
+    const before = new Map(config.models.map(m => [m.id, JSON.stringify([m.limits, m.capabilities])]));
+    const result = await catalog.refresh();
+    overrides.setCatalog(catalog.entries());
+    const updatedModels = config.models.filter(m => before.get(m.id) !== JSON.stringify([m.limits, m.capabilities])).map(m => m.id);
+    const unmatched = config.models.filter(m => !overrides.has(m.id) && !overrides.match(m.baseModel, m.protocol)).map(m => m.id);
+    return { ...catalog.state(), ...result, updatedModels, unmatched };
   });
   app.post('/portal/api/models/:id/client-settings', async request => {
     if (!options.overrides) throw new GatewayError(409, 'model_settings_unavailable', 'Model settings are not configured.');

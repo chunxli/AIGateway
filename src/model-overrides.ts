@@ -25,7 +25,7 @@ export class ModelOverrides {
   private readonly path: string;
   private entries: Record<string, Entry> = {};
   private readonly original = new Map<string, Entry>();
-  private readonly catalog: readonly CatalogEntry[];
+  private catalog: readonly CatalogEntry[];
   private readonly fills = new Map<string, CatalogFill>();
   constructor(config: Config, path: string, catalog: readonly CatalogEntry[] = []) { this.config = config; this.path = path; this.catalog = catalog; }
   static async load(config: Config, path: string, catalog: readonly CatalogEntry[] = []): Promise<ModelOverrides> {
@@ -40,6 +40,16 @@ export class ModelOverrides {
   has(id: string): boolean { return id in this.entries; }
   /** Which fields were filled from the official catalog for a model, and from where. */
   catalogFill(id: string): CatalogFill | null { return this.fills.get(id) ?? null; }
+  /** Replaces the catalog and recomputes catalog-filled values; Portal settings are untouched. */
+  setCatalog(catalog: readonly CatalogEntry[]): void {
+    this.catalog = catalog;
+    for (const m of this.config.models) {
+      if (this.has(m.id)) continue;
+      this.remember(m);
+      apply(m, this.original.get(m.id)!);
+      this.fill(m);
+    }
+  }
   match(baseModel: string, protocol: Model['protocol']): CatalogValues | null { return matchCatalog(this.catalog, baseModel, protocol); }
   /** For models added while running (for example from the inventory). */
   adopt(model: Model): void { this.remember(model); if (!this.has(model.id)) this.fill(model); }

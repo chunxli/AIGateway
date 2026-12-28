@@ -1,40 +1,1548 @@
 [
   {
-    "baseModels": ["claude-opus-5-5", "claude-opus-5-5-fast", "claude-opus-5", "claude-opus-4-7"],
+    "baseModels": [
+      "claude-fable-5"
+    ],
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "capabilities": { "tools": true, "vision": true, "reasoning": true },
-    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
     "retrievedAt": "2026-12-28",
-    "note": "Claude models in Microsoft Foundry: 1M context / 128K max output; text and image input; tool calling; adaptive thinking."
+    "note": "Parsed from Microsoft Learn."
   },
   {
-    "baseModels": ["claude-sonnet-5-5"],
+    "baseModels": [
+      "claude-fable-5-1"
+    ],
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "capabilities": { "tools": true, "vision": true, "reasoning": true },
-    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
     "retrievedAt": "2026-12-28",
-    "note": "Claude models in Microsoft Foundry: 1M context / 128K max output; high-resolution image input; adaptive thinking."
+    "note": "Parsed from Microsoft Learn."
   },
   {
-    "baseModels": ["claude-opus-4-5"],
+    "baseModels": [
+      "claude-fable-5-2"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-fable-5-2-fast"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-haiku-4-5"
+    ],
     "contextWindow": 200000,
     "maxOutput": 64000,
-    "capabilities": { "tools": true, "vision": true, "reasoning": true },
-    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
     "retrievedAt": "2026-12-28",
-    "note": "Claude Opus 4.5 in Microsoft Foundry: 200K context / 64K max output; text and image input; tool calling."
+    "note": "Parsed from Microsoft Learn."
   },
   {
-    "baseModels": ["gpt-6.3-astra"],
+    "baseModels": [
+      "claude-haiku-5-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-mythos-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-mythos-5-1"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-mythos-5-2"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-mythos-5-2-fast"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-mythos-preview"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-4-5"
+    ],
+    "contextWindow": 200000,
+    "maxOutput": 64000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-4-6"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-4-7"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-4-8"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-5-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-5-5-fast"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-opus-5-6"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-sonnet-4-5"
+    ],
+    "contextWindow": 200000,
+    "maxOutput": 64000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-sonnet-4-6"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-sonnet-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-sonnet-5-5"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "claude-sonnet-5-6"
+    ],
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models#available-claude-models",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "codestral-2501"
+    ],
+    "maxInput": 262144,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#mistral-ai",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "cohere-command-a"
+    ],
+    "maxInput": 131072,
+    "maxOutput": 8182,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#cohere-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "cohere-command-a-plus-05-2026"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 64000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#cohere-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "computer-use-preview"
+    ],
+    "contextWindow": 8192,
+    "maxOutput": 1024,
+    "capabilities": {
+      "tools": null,
+      "vision": null,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v3.2"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v3.2-speciale"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v4-flash"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 384000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v4-flash-0731"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 384000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v4-pro"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 384000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "deepseek-v4.1-flash"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 384000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#deepseek-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-4.1"
+    ],
+    "maxOutput": 32768,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-4.1-mini"
+    ],
+    "maxOutput": 32768,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-4.1-nano"
+    ],
+    "maxOutput": 32768,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5-codex"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5-mini"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5-nano"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5-pro"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.1"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.1-codex"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.1-codex-max"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.1-codex-mini"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.2"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.2-codex"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.3-codex"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.4"
+    ],
     "contextWindow": 1050000,
     "maxInput": 922000,
     "maxOutput": 128000,
-    "capabilities": { "tools": true, "vision": true, "reasoning": true },
-    "protocols": ["responses"],
-    "sourceUrl": "https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-63",
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
     "retrievedAt": "2026-12-28",
-    "note": "GPT-6.3 (2026-12-11): 1,050,000 context = 922,000 input + 128,000 output; text and image input; function tools on the Responses API only; reasoning_effort none unsupported."
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.4-mini"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.4-nano"
+    ],
+    "contextWindow": 400000,
+    "maxInput": 272000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.4-pro"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.5"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.6-luna"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.6-sol"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-5.6-terra"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6-astra"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6-luna"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6-sol"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6.1-sol"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6.1-terra"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6.2-astra"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6.2-sol"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-6.3-astra"
+    ],
+    "contextWindow": 1050000,
+    "maxInput": 922000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-chat-latest"
+    ],
+    "contextWindow": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-oss-120b"
+    ],
+    "contextWindow": 131072,
+    "maxOutput": 131072,
+    "capabilities": {
+      "tools": true,
+      "vision": null,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "gpt-oss-20b"
+    ],
+    "contextWindow": 131072,
+    "maxOutput": 131072,
+    "capabilities": {
+      "tools": true,
+      "vision": null,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#capabilities",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4"
+    ],
+    "maxInput": 262000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4-20-non-reasoning"
+    ],
+    "maxInput": 262000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4-20-reasoning"
+    ],
+    "maxInput": 262000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4.1-fast-non-reasoning"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4.1-fast-reasoning"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4.3"
+    ],
+    "maxInput": 200000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4.6"
+    ],
+    "contextWindow": 200000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-4.7"
+    ],
+    "contextWindow": 500000,
+    "maxInput": 500000,
+    "maxOutput": 500000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "grok-code-fast-1"
+    ],
+    "maxInput": 256000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#spacexai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "kimi-k2.5"
+    ],
+    "maxInput": 262144,
+    "maxOutput": 262144,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#moonshot-ai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "kimi-k2.6"
+    ],
+    "maxInput": 262144,
+    "maxOutput": 262144,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#moonshot-ai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "kimi-k2.7-code"
+    ],
+    "maxInput": 262144,
+    "maxOutput": 262144,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#moonshot-ai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "kimi-k3.1-pro"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 262144,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#moonshot-ai-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "llama-3.3-70b-instruct"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#meta-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "llama-4-maverick-17b-128e-instruct-fp8"
+    ],
+    "maxInput": 1000000,
+    "maxOutput": 1000000,
+    "capabilities": {
+      "tools": false,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#meta-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "llama-4-scout-17b-16e-instruct"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": false,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#meta",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "mai-thinking-1"
+    ],
+    "contextWindow": 256000,
+    "maxOutput": 64000,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#microsoft-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "ministral-3b"
+    ],
+    "maxInput": 131072,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#mistral-ai",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "mistral-medium-2505"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": false,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#mistral-ai",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "mistral-medium-3-5"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": false,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#mistral-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "mistral-small-2503"
+    ],
+    "maxInput": 32768,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": true,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#mistral-ai",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "mistralai-mixtral-8x22b-instruct-v0-1"
+    ],
+    "maxInput": 64000,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": null,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#mistral-ai",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "model-router"
+    ],
+    "contextWindow": 200000,
+    "capabilities": {
+      "tools": null,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#microsoft-models-sold-by-azure",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "muse-ember-1.1"
+    ],
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#meta",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "muse-spark-1.3"
+    ],
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#meta",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "muse-wonder-1.0"
+    ],
+    "contextWindow": 1048576,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": true,
+      "vision": true,
+      "reasoning": null
+    },
+    "protocols": [
+      "responses"
+    ],
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#meta",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "phi-4"
+    ],
+    "maxInput": 16384,
+    "maxOutput": 16384,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#microsoft",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "phi-4-mini-instruct"
+    ],
+    "maxInput": 131072,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#microsoft",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "phi-4-mini-reasoning"
+    ],
+    "maxInput": 128000,
+    "maxOutput": 128000,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#microsoft",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "phi-4-multimodal-instruct"
+    ],
+    "maxInput": 131072,
+    "maxOutput": 4096,
+    "capabilities": {
+      "tools": false,
+      "vision": true,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#microsoft",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "phi-4-reasoning"
+    ],
+    "maxInput": 32768,
+    "maxOutput": 32768,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": true
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#microsoft",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
+  },
+  {
+    "baseModels": [
+      "tsuzumi-7b"
+    ],
+    "maxInput": 8192,
+    "maxOutput": 8192,
+    "capabilities": {
+      "tools": false,
+      "vision": false,
+      "reasoning": null
+    },
+    "sourceUrl": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners#ntt-data",
+    "retrievedAt": "2026-12-28",
+    "note": "Parsed from Microsoft Learn."
   }
 ]

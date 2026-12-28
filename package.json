@@ -29,7 +29,8 @@
     "start:background": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-gateway.ps1",
     "autostart:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 install",
     "autostart:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 uninstall",
-    "autostart:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 status"
+    "autostart:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 status",
+    "catalog:update": "node src/model-docs.ts"
   },
   "dependencies": {
     "@azure/identity": "^4.13.0",

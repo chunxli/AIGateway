@@ -5,10 +5,10 @@ import type { Model } from './config.ts';
 const flag = z.boolean().nullable();
 const entrySchema = z.object({
   baseModels: z.array(z.string().min(1)).min(1),
-  contextWindow: z.number().int().positive(),
+  contextWindow: z.number().int().positive().optional(),
   // Published separately for some models; otherwise derived as context window minus max output.
   maxInput: z.number().int().positive().optional(),
-  maxOutput: z.number().int().positive(),
+  maxOutput: z.number().int().positive().optional(),
   capabilities: z.object({ tools: flag, vision: flag, reasoning: flag }).strict(),
   // Protocols on which the published capabilities hold (for example, tools only on Responses).
   protocols: z.array(z.enum(['messages', 'responses'])).optional(),
@@ -47,9 +47,9 @@ export function matchCatalog(catalog: readonly CatalogEntry[], baseModel: string
   // Published capabilities apply only on the listed protocols; elsewhere they stay unknown.
   const applies = !e.protocols || e.protocols.includes(protocol);
   return {
-    limits: { input: e.maxInput ?? e.contextWindow - e.maxOutput, output: e.maxOutput },
+    limits: { input: e.maxInput ?? (e.contextWindow && e.maxOutput && e.contextWindow > e.maxOutput ? e.contextWindow - e.maxOutput : null), output: e.maxOutput ?? null },
     capabilities: applies ? { ...e.capabilities } : { tools: null, vision: null, reasoning: null },
-    inputDerived: e.maxInput === undefined, sourceUrl: e.sourceUrl, retrievedAt: e.retrievedAt, note: e.note ?? null, matched: best.key,
+    inputDerived: e.maxInput === undefined && !!e.contextWindow && !!e.maxOutput, sourceUrl: e.sourceUrl, retrievedAt: e.retrievedAt, note: e.note ?? null, matched: best.key,
   };
 }
 
