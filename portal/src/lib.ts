@@ -16,9 +16,9 @@ export type QuotaLimits = Record<'total' | 'opus' | 'image' | 'reasoning' | 'max
 export type Quota = { used: Record<'total' | 'opus' | 'image' | 'reasoning', number>; limits: QuotaLimits };
 export type UpstreamIdentity = { state: 'unavailable' | 'cli' | 'pending' | 'connected' | 'failed' | 'disconnected'; source: 'azure-cli' | 'portal' | 'none'; message?: string };
 /** Features are reported by newer backends; an older running Gateway omits them and the Portal degrades. */
-export type Features = { paging?: boolean; rateLimit?: boolean; maintenance?: boolean; inventory?: boolean; benchmark?: boolean; connections?: boolean; capture?: boolean; clientSetup?: boolean; reconcile?: boolean; defaultConnectionSwitch?: boolean; quickAdd?: boolean; costs?: boolean };
+export type Features = { paging?: boolean; rateLimit?: boolean; maintenance?: boolean; inventory?: boolean; benchmark?: boolean; connections?: boolean; discover?: boolean; capture?: boolean; clientSetup?: boolean; reconcile?: boolean; defaultConnectionSwitch?: boolean; quickAdd?: boolean; costs?: boolean };
 export type CostAlert = { connectionId: string; label: string; month: string; total: number; threshold: number; currency: string | null };
-export type Status = { mode: 'azure' | 'mock'; database: string; quota: Quota | null; models: Model[]; upstreamIdentity?: UpstreamIdentity; defaultConnectionAuth?: 'azure-cli' | 'browser'; compatibility?: Compatibility; prices?: Price[]; features?: Features; spooled?: number; costAlerts?: CostAlert[]; signInRequired?: SignInRequired[] };
+export type Status = { mode: 'azure' | 'mock'; database: string; quota: Quota | null; models: Model[]; upstreamIdentity?: UpstreamIdentity; defaultConnectionAuth?: 'azure-cli' | 'browser'; compatibility?: Compatibility; prices?: Price[]; features?: Features; spooled?: number; costAlerts?: CostAlert[]; signInRequired?: SignInRequired[]; connectionsCount?: number | null };
 export type SignInRequired = { connectionId: string; label: string; state: string; models: string[] };
 
 export const sourceLabel = { public: '公开价', manual: '人工配置', contract: '合同价' } as const;

@@ -16,7 +16,7 @@ import { CostMonitor } from '../src/costs.ts';
 import { RealGuard } from '../src/real-guard.ts';
 import { LedgerMaintenance } from '../src/db/maintenance.ts';
 import { CaptureStore } from '../src/capture.ts';
-import { fakeArm, fakeCredentials, S2, T1, T2, S1 } from '../src/testkit/azure.ts';
+import { fakeArm, fakeCredentials, fakeDiscovery, S2, T1, T2, S1 } from '../src/testkit/azure.ts';
 import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
 import { startMock } from '../src/testkit/mock.ts';
 
@@ -272,6 +272,10 @@ describe.skipIf(!runnable)('Portal end-to-end: subscriptions, quick add and cost
     await click('.nav-item', '资源盘点');
     await browser.until('document.querySelector("h1")?.textContent === "资源盘点"');
     await click('button', '添加订阅');
+    // The account sign-in dialog opens first; this test covers the manual fallback.
+    await browser.until('!!document.querySelector("[role=dialog]")');
+    await click('[role=dialog] button', '手动输入租户与订阅 ID');
+    await browser.until('!!document.querySelector(".inset-form")');
     await type('.inset-form input[placeholder="例如：生产订阅"]', '第二订阅');
     const inputs = ['.inset-form label:nth-child(2) input', '.inset-form label:nth-child(3) input'];
     await type(inputs[0]!, T2);
@@ -361,4 +365,67 @@ describe.skipIf(!runnable)('Portal end-to-end: subscriptions, quick add and cost
     await shot('costs');
     expect(browser.exceptions).toEqual([]);
   });
+});
+
+describe.skipIf(!runnable)('Portal end-to-end: first run with no subscription (headless Edge, fake Azure)', () => {
+  let browser: Browser;
+  const cleanup: (() => Promise<unknown>)[] = [];
+  const shot = async (name: string) => {
+    if (!process.env.E2E_SCREENSHOTS) return;
+    const r = await browser.send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(process.env.E2E_SCREENSHOTS, `${name}.png`), Buffer.from(String(r.result?.data), 'base64'));
+  };
+  beforeAll(async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-e2e-first-'));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const config = configSchema.parse({ mode: 'azure', models: [] });
+    const fake = fakeArm();
+    const connections = await AzureConnections.load(config, join(directory, 'connections.json'), fakeCredentials().factory, undefined, { fetcher: fake.fetcher, discovery: fakeDiscovery().factory });
+    const inventory = await InventoryService.load({ config, connections, settingsPath: join(directory, 'inventory.json'), auditPath: join(directory, 'audit.jsonl'), fetcher: fake.fetcher });
+    const registry = await ModelRegistry.load(config, join(directory, 'models.json'));
+    const previous = process.env.ALLOW_REAL_UPSTREAM;
+    process.env.ALLOW_REAL_UPSTREAM = '1';
+    const guard = await RealGuard.acquire(join(directory, 'guard'));
+    if (previous === undefined) delete process.env.ALLOW_REAL_UPSTREAM; else process.env.ALLOW_REAL_UPSTREAM = previous;
+    cleanup.push(() => guard.close());
+    const db = await openDatabase();
+    cleanup.push(() => db.close());
+    await migrate(db);
+    const app = createGateway({ config, guard, connections, inventory, registry, ledger: new SqlLedger(db), clientTargets: () => [], authenticator: devAuthenticator('e2e-secret') });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    cleanup.push(() => app.close());
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('no address');
+    browser = await Browser.launch(edge!);
+    await browser.send('Page.enable');
+    await browser.send('Page.navigate', { url: `http://127.0.0.1:${address.port}/portal/` });
+    await browser.until('!!document.querySelector("#credential")');
+    await browser.eval(`(() => { const i = document.querySelector('#credential'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'e2e-secret'); i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit(); return true; })()`);
+  }, 60000);
+  afterAll(async () => {
+    await browser?.close();
+    for (const c of cleanup.reverse()) await c();
+  });
+
+  it('asks to add a subscription right away, signs in once, lists subscriptions and syncs', async () => {
+    const dialog = 'document.querySelector("[role=dialog][aria-label=\'添加 Azure 订阅\']")';
+    await browser.until(`!!${dialog}`);
+    await shot('onboarding');
+    await browser.eval(`[...${dialog}.querySelectorAll("button")].find(b => b.textContent.includes("登录 Azure 账号")).click()`);
+    await browser.until(`${dialog}?.querySelectorAll(".tenant-block").length === 2`, 10000);
+    // Enabled subscriptions are preselected; the MFA tenant offers its own sign-in.
+    expect(await browser.eval<string>(`${dialog}.querySelector(".modal-actions .primary").textContent`)).toBe('添加所选（1）');
+    expect(await browser.eval<string>(`${dialog}.textContent`)).toContain('登录此租户');
+    await browser.eval(`[...${dialog}.querySelectorAll(".tenant-head button")].find(b => b.textContent === "登录此租户").click()`);
+    await browser.until(`!${dialog}.textContent.includes("登录此租户") && [...${dialog}.querySelectorAll(".picker-item")].length === 3`, 10000);
+    await browser.eval(`[...${dialog}.querySelectorAll(".picker-item")].find(l => l.textContent.includes("Sub Two")).querySelector("input").click()`);
+    await shot('onboarding-list');
+    await browser.eval(`${dialog}.querySelector(".modal-actions .primary").click()`);
+    await browser.until(`${dialog}?.textContent.includes("已添加 2 个订阅")`);
+    await browser.eval(`[...${dialog}.querySelectorAll("button")].find(b => b.textContent.includes("同步资源")).click()`);
+    await browser.until('document.querySelector("h1")?.textContent === "资源盘点" && document.querySelectorAll(".inventory-group").length === 2', 10000);
+    expect(await browser.eval<string[]>('[...document.querySelectorAll(".group-title")].map(g => g.firstChild.textContent.trim())')).toEqual(['Sub One', 'Sub Two']);
+    expect(await browser.eval<boolean>('!!document.querySelector(".signin-banner")')).toBe(false);
+    expect(browser.exceptions).toEqual([]);
+  }, 30000);
 });

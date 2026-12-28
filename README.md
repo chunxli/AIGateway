@@ -7,37 +7,36 @@ This project does not replace or modify another proxy.
 
 ## Quick start (Windows, PowerShell)
 
-Paste into PowerShell on a new machine. The repository is private, so sign in with a
-GitHub account that has access. Replace the two GUIDs with the tenant and subscription
-that hold your Foundry resources.
+Paste into PowerShell on a new machine. Nothing needs to be filled in. The repository is
+private, so `gh auth login` must use a GitHub account that has access.
 
 ```powershell
-# Prerequisites (skip any you already have); open a new PowerShell window afterwards
-winget install --id OpenJS.NodeJS.LTS -e     # Node.js 24 or later
-winget install --id GitHub.cli -e
-winget install --id Microsoft.AzureCLI -e    # optional; or use browser login in the Portal
-
+winget install --id OpenJS.NodeJS.LTS -e     # Node.js 24 or later (skip if installed)
+winget install --id GitHub.cli -e            # skip if installed; then open a new PowerShell window
 gh auth login
 gh repo clone chunxli/AIGateway "$HOME\AIGateway"
 Set-Location "$HOME\AIGateway"
-az login --tenant <tenant-id>                # optional, see above
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -TenantId <tenant-id> -SubscriptionId <subscription-id>
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
 The installer runs `npm ci` and the build, creates the private, git-ignored
-`config\gateway.local.json` (Azure mode, no models yet), registers the
+`config\gateway.local.json` (Azure mode, no subscriptions or models yet), registers the
 start-at-Windows-sign-in task, starts the Gateway, copies the local Portal key to the
 clipboard and opens http://127.0.0.1:4317/portal/. It creates no Azure resources and
-makes no model calls. Then, in the Portal:
+makes no model calls. Then, in the Portal (paste the key to sign in):
 
-1. **资源盘点**: sync, and **加入 Gateway** for each deployment you want to use.
-2. **客户端接入**: confirm each model's limits under **模型参数**, then one click
-   to set up VS Code Copilot Chat and GitHub Copilot CLI.
+1. **添加 Azure 订阅** opens right away: sign in to your Azure account in the browser and
+   tick the subscriptions to use. Tenants that need their own sign-in (MFA or
+   conditional access) have a **登录此租户** button. No Azure CLI is needed.
+2. **同步资源**, then **加入 Gateway** for each deployment you want to use.
+3. **客户端接入**: confirm each model's limits under **模型参数**, then one click to set
+   up VS Code Copilot Chat and GitHub Copilot CLI.
 
 Options: `-Mock` (try it without Azure or cost), `-Port <n>`, `-NoAutostart`,
-`-NoStart`, `-NoBrowser`. Running the installer again updates dependencies and the
-build and keeps the existing config. To update later: `git pull`, then run the
-installer again (or `npm ci; npm run build`) and restart the Gateway.
+`-NoStart`, `-NoBrowser`, and `-TenantId`/`-SubscriptionId` to pre-configure a default
+subscription that uses the local Azure CLI login. Running the installer again updates
+dependencies and the build and keeps the existing config. To update later: `git pull`,
+then run the installer again and restart the Gateway.
 
 Autostart is a per-user Task Scheduler task registered on the machine where the
 installer runs; it is not part of the repository. Each new machine needs the

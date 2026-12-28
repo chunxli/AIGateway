@@ -1,8 +1,10 @@
 // Fake Entra credentials and Azure Resource Manager for tests and the Portal end-to-end check. No network access.
-import type { ConnectionConfig, ConnectionCredential } from '../connections.ts';
+import type { ConnectionConfig, ConnectionCredential, DiscoveryFactory } from '../connections.ts';
 
 export const T1 = '11111111-1111-4111-8111-111111111111', T2 = '22222222-2222-4222-8222-222222222222';
 export const S1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', S2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+export const S3 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const tenantOf: Record<string, string> = { [S1]: T1, [S2]: T2, [S3]: T1 };
 export const accountId = (sub: string, name: string) => `/subscriptions/${sub}/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/${name}`;
 
 /** Credentials whose tokens name their connection; browser logins succeed unless the login hint says "fail". */
@@ -37,7 +39,15 @@ export function fakeArm() {
     calls.push({ method, url: url.pathname, auth, body: init?.body ? JSON.parse(String(init.body)) : null });
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     const sub = /\/subscriptions\/([0-9a-f-]{36})/.exec(url.pathname)?.[1];
-    if (auth !== `Bearer tok-${sub}-arm`) return json(403, { error: { message: 'wrong identity' } });
+    // Account-level discovery: tenants of the account, and the subscriptions of the token's tenant.
+    if (url.pathname === '/tenants') return [T1, T2].some(t => auth === `Bearer tok-${t}-arm`) ? json(200, { value: [{ tenantId: T1, displayName: 'Contoso', defaultDomain: 'contoso.example' }, { tenantId: T2, displayName: 'Fabrikam', defaultDomain: 'fabrikam.example' }] }) : json(401, {});
+    if (url.pathname === '/subscriptions') {
+      const tenant = [T1, T2].find(t => auth === `Bearer tok-${t}-arm`);
+      if (!tenant) return json(401, {});
+      return json(200, { value: tenant === T1 ? [{ subscriptionId: S1, tenantId: T1, displayName: 'Sub One', state: 'Enabled' }, { subscriptionId: S3, tenantId: T1, displayName: 'Old Sub', state: 'Disabled' }] : [{ subscriptionId: S2, tenantId: T2, displayName: 'Sub Two', state: 'Enabled' }] });
+    }
+    // Either the per-subscription token or a token for the subscription's tenant from an account login.
+    if (auth !== `Bearer tok-${sub}-arm` && auth !== `Bearer tok-${tenantOf[sub ?? '']}-arm`) return json(403, { error: { message: 'wrong identity' } });
     const p = url.pathname;
     if (p.endsWith('/providers/Microsoft.CostManagement/query')) {
       // Two pages: Foundry rows first (one account in the inventory, one not), then a non-Foundry row.
@@ -61,3 +71,26 @@ export function fakeArm() {
   return { fetcher, calls };
 }
 
+
+/**
+ * Account login for subscription discovery. The home tenant is T1; T2 needs its own sign-in (MFA)
+ * unless mfa is false. Tokens name the tenant they were issued for.
+ */
+export function fakeDiscovery(options: { mfa?: boolean } = {}) {
+  const created: { tenantId?: string; persist: boolean; cache: string }[] = [];
+  const factory: DiscoveryFactory = o => {
+    created.push(o);
+    let signedIn = false;
+    const home = o.tenantId ?? T1;
+    return {
+      authenticate: async () => { signedIn = true; return { homeAccountId: 'acct', tenantId: home, username: 'user@contoso.example', authority: 'a', clientId: 'c' }; },
+      getToken: async (_scope, opts) => {
+        if (!signedIn) throw new Error('AuthenticationRequiredError');
+        const tenant = opts?.tenantId ?? home;
+        if (tenant !== home && tenant === T2 && options.mfa !== false) throw new Error('AADSTS50076: MFA required');
+        return { token: `tok-${tenant}-arm`, expiresOnTimestamp: Date.now() + 3600_000 };
+      },
+    };
+  };
+  return { factory, created };
+}

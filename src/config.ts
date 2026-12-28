@@ -34,8 +34,9 @@ export const configSchema = z.object({
     ctx.addIssue({ code: 'custom', message: 'Mock mode needs at least one model' });
   if (new Set(c.models.map(m => m.id)).size !== c.models.length)
     ctx.addIssue({ code: 'custom', message: 'Duplicate platform model ID' });
-  if (c.mode === 'azure' && !c.tenantId)
-    ctx.addIssue({ code: 'custom', message: 'Azure mode requires an explicit tenantId' });
+  // Without a tenant, Azure mode starts empty; subscriptions are added in the Portal and models bind to them.
+  if (c.mode === 'azure' && !c.tenantId && c.models.some(m => !m.connection || m.connection === 'default'))
+    ctx.addIssue({ code: 'custom', message: 'Azure models without a Portal connection need an explicit tenantId' });
   if (c.mode === 'mock' && new Set(c.models.map(m => new URL(m.endpoint).origin)).size !== 1)
     ctx.addIssue({ code: 'custom', message: 'Local mock models must share one upstream origin' });
   for (const m of c.models) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon, Switch } from '../ui';
 import { api, describeError, post, type Ctx } from '../lib';
+import { AddSubscription, AUTOSYNC_KEY } from './AddSubscription';
 
 type Deployment = { name: string; model: string | null; version: string | null; format: string | null; sku: string | null; capacity: number | null; state: string | null; versionUpgrade: string | null; configured: string[] };
 type Account = { id: string; name: string; subscriptionId: string; connectionId: string; resourceGroup: string | null; location: string | null; kind: string | null; sku: string | null; endpoint: string | null; subdomain: string | null; state: string | null; source: 'subscription' | 'manual'; deployments: Deployment[] | null; deploymentsError: string | null };
@@ -53,6 +54,8 @@ export function Inventory({ ctx }: { ctx: Ctx }) {
   const multi = !!ctx.status.features?.connections;
   const load = () => api<InventoryState>('/portal/api/inventory', ctx.token).then(setState).catch(e => ctx.setError(describeError(e)));
   useEffect(() => { if (enabled && multi) void load(); }, [ctx.token, enabled, multi, ctx.version]);
+  // Arriving from the add-subscription dialog's "同步资源" starts a sync of all subscriptions once.
+  useEffect(() => { if (enabled && multi && sessionStorage.getItem(AUTOSYNC_KEY)) { sessionStorage.removeItem(AUTOSYNC_KEY); void sync(); } }, [enabled, multi]);
   // Poll only while a browser login is pending, so the connection status updates when it completes.
   const pending = state?.connections.some(c => c.status.state === 'pending');
   useEffect(() => {
@@ -171,6 +174,7 @@ function Connections({ ctx, connections, snapshot, syncing, onSync, onAction, on
     catch (e) { ctx.setError(describeError(e)); }
   }
   const [adding, setAdding] = useState(false);
+  const [wizard, setWizard] = useState(false);
   const [form, setForm] = useState({ label: '', tenantId: '', subscriptionId: '', auth: 'browser', loginHint: '' });
   const result = (id: string) => snapshot?.subscriptions.find(s => s.connectionId === id);
   async function add() {
@@ -194,7 +198,8 @@ function Connections({ ctx, connections, snapshot, syncing, onSync, onAction, on
   return <section className="card table-card">
     <div className="panel-title"><div><h2>订阅与身份</h2><p>每个订阅一个独立连接；不同订阅可以使用不同租户和账号</p></div><div className="row-actions">
       {persist && <span title={persist.available ? '用 Windows DPAPI 加密保存浏览器登录，重启后自动恢复' : '需要 Windows DPAPI，当前环境不可用'}><Switch checked={persist.enabled} disabled={!persist.available} onChange={on => void setPersist(on)}>重启后保留浏览器登录</Switch></span>}
-      <button className="button small" onClick={() => setAdding(v => !v)}>{adding ? '取消' : '添加订阅'}</button></div></div>
+      {adding ? <button className="button small" onClick={() => setAdding(false)}>取消</button> : <button className="button small" onClick={() => ctx.status.features?.discover ? setWizard(true) : setAdding(true)}>添加订阅</button>}</div></div>
+    {wizard && <AddSubscription ctx={ctx} onClose={() => setWizard(false)} onManual={() => { setWizard(false); setAdding(true); }} onAdded={onPersistChanged} />}
     {adding && <div className="inset-form">
       <div className="form-grid">
         <label>显示名称<input value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} placeholder="例如：生产订阅" /></label>
@@ -227,7 +232,7 @@ function Connections({ ctx, connections, snapshot, syncing, onSync, onAction, on
           </div></td>
         </tr>;
       })}
-      {!connections.length && <tr><td colSpan={7} className="empty">尚未配置订阅。点击“添加订阅”。</td></tr>}
+      {!connections.length && <tr><td colSpan={7} className="empty">尚未添加订阅。<button className="button small" onClick={() => ctx.status.features?.discover ? setWizard(true) : setAdding(true)}>登录 Azure 账号并选择订阅</button></td></tr>}
     </tbody></table>
   </section>;
 }

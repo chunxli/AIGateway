@@ -7,7 +7,7 @@ import { reconcile } from '../src/reconcile.ts';
 import { cachePlugin, forgetTokenCache } from '../src/token-cache.ts';
 import type { AuthenticationRecord } from '@azure/identity';
 import { readdir } from 'node:fs/promises';
-import { accountId, fakeArm as arm, fakeCredentials as credentials, S1, S2, T1, T2 } from '../src/testkit/azure.ts';
+import { accountId, fakeArm as arm, fakeCredentials as credentials, fakeDiscovery, S1, S2, S3, T1, T2 } from '../src/testkit/azure.ts';
 import { InventoryService } from '../src/inventory.ts';
 import { ModelRegistry } from '../src/model-registry.ts';
 import { CostMonitor } from '../src/costs.ts';
@@ -414,5 +414,95 @@ describe('review follow-ups', () => {
     connections.start('default');
     await waitFor(() => connections.list()[0]!.status.state === 'connected');
     expect((await status()).signInRequired).toEqual([]);
+  });
+});
+
+describe('account-first subscription onboarding', () => {
+  async function empty() {
+    const directory = await mkdtemp(join(tmpdir(), 'aigateway-onboard-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const config: Config = configSchema.parse({ mode: 'azure', models: [] });
+    const fake = arm();
+    const discovery = fakeDiscovery();
+    const records = new Map<string, unknown>();
+    const forgotten: [string, string | null][] = [];
+    const persistence: LoginPersistence = { available: true, saveRecord: async (id, r) => { records.set(id, r); }, loadRecord: async () => null, forget: async (id, cache) => { forgotten.push([id, cache]); } };
+    const connections = await AzureConnections.load(config, join(directory, 'c.json'), credentials().factory, persistence, { fetcher: fake.fetcher, discovery: discovery.factory });
+    const inventory = await InventoryService.load({ config, connections, settingsPath: join(directory, 'i.json'), auditPath: join(directory, 'a.jsonl'), fetcher: fake.fetcher });
+    return { config, connections, inventory, discovery, records, forgotten, directory, fake };
+  }
+
+  it('starts with no subscriptions and refuses Azure models without a connection when no tenant is configured', async () => {
+    const { connections } = await empty();
+    expect(connections.all()).toEqual([]);
+    expect(() => configSchema.parse({ mode: 'azure', models: [{ id: 'm', baseModel: 'm', version: null, protocol: 'messages', resource: 'r', deployment: 'd', endpoint: 'https://r.services.ai.azure.com/anthropic/v1/messages', capabilities: { tools: true, vision: null, reasoning: null }, limits: { input: null, output: null } }] })).toThrow('tenantId');
+    expect(configSchema.parse({ mode: 'azure', models: [{ id: 'm', baseModel: 'm', version: null, protocol: 'messages', resource: 'r', deployment: 'd', endpoint: 'https://r.services.ai.azure.com/anthropic/v1/messages', capabilities: { tools: true, vision: null, reasoning: null }, limits: { input: null, output: null }, connection: 'sub-x' }] }).models).toHaveLength(1);
+  });
+
+  it('lists subscriptions from one account login, signs in to an MFA tenant separately, and adds them signed in', async () => {
+    const { connections, inventory, records, forgotten } = await empty();
+    await connections.setPersistLogins({ enabled: true, confirm: true });
+    expect(connections.discoverStart({}).state).toBe('pending');
+    await waitFor(() => connections.discoveryView().state === 'ready');
+    let view = connections.discoveryView();
+    expect(view.account).toBe('user@contoso.example');
+    expect(view.tenants.map(t => [t.name, !!t.error])).toEqual([['Contoso', false], ['Fabrikam', true]]);
+    expect(view.tenants[1]!.error).toMatch(/登录此租户/);
+    expect(view.subscriptions.map(s => [s.name, s.state, s.added])).toEqual([['Old Sub', 'Disabled', false], ['Sub One', 'Enabled', false]]);
+    connections.discoverStart({ tenantId: T2 });
+    await waitFor(() => connections.discoveryView().state === 'ready');
+    view = connections.discoveryView();
+    expect(view.tenants.every(t => !t.error)).toBe(true);
+    expect(view.subscriptions.map(s => s.name)).toEqual(['Old Sub', 'Sub One', 'Sub Two']);
+    await expect(connections.discoverAdd({ subscriptionIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'] })).rejects.toMatchObject({ code: 'subscription_not_discovered' });
+    const { added } = await connections.discoverAdd({ subscriptionIds: [S1, S2] });
+    expect(added).toHaveLength(2);
+    const list = connections.list();
+    expect(list.map(c => [c.label, c.tenantId, c.subscriptionId, c.auth, c.status.state, c.loginHint])).toEqual([
+      ['Sub One', T1, S1, 'browser', 'connected', 'user@contoso.example'], ['Sub Two', T2, S2, 'browser', 'connected', 'user@contoso.example']]);
+    expect(list[0]!.cache).not.toBe(list[1]!.cache);
+    expect([...records.keys()].sort()).toEqual(added.sort());
+    expect(connections.discoveryView().subscriptions.filter(s => s.added).map(s => s.name)).toEqual(['Sub One', 'Sub Two']);
+    expect((await connections.discoverAdd({ subscriptionIds: [S1] })).added).toEqual([]);
+    // Each connection reads its own subscription with a token for its own tenant.
+    const snapshot = await inventory.sync();
+    expect(snapshot.subscriptions.map(s => [s.label, s.status])).toEqual([['Sub One', 'ok'], ['Sub Two', 'ok']]);
+    expect(snapshot.accounts.map(a => a.name)).toEqual(['res-a', 'res-b']);
+    await connections.remove(added[0]!, () => false);
+    expect(forgotten.at(-1)).toEqual([added[0], list[0]!.cache]);
+  });
+
+  it('shares one token cache between subscriptions from the same login and keeps it while still used', async () => {
+    const { connections, forgotten } = await empty();
+    connections.discoverStart({});
+    await waitFor(() => connections.discoveryView().state === 'ready');
+    const { added } = await connections.discoverAdd({ subscriptionIds: [S1, S3] });
+    const [a, b] = connections.list();
+    expect(a!.cache).toBe(b!.cache);
+    await connections.remove(added[0]!, () => false);
+    expect(forgotten.at(-1)).toEqual([added[0], null]);
+    await connections.remove(added[1]!, () => false);
+    expect(forgotten.at(-1)).toEqual([added[1], b!.cache]);
+  });
+
+  it('cancels a pending sign-in and reports Portal status for onboarding', async () => {
+    const { config, connections, inventory, directory } = await empty();
+    const db = await openDatabase();
+    closers.push(() => db.close());
+    await migrate(db);
+    const previous = process.env.ALLOW_REAL_UPSTREAM;
+    process.env.ALLOW_REAL_UPSTREAM = '1';
+    const guard = await RealGuard.acquire(join(directory, 'guard'));
+    if (previous === undefined) delete process.env.ALLOW_REAL_UPSTREAM; else process.env.ALLOW_REAL_UPSTREAM = previous;
+    closers.push(() => guard.close());
+    const app = createGateway({ config, guard, connections, inventory, ledger: new SqlLedger(db), authenticator: devAuthenticator('t') });
+    closers.push(() => app.close());
+    const portal = (method: 'GET' | 'POST', url: string, payload?: object) => app.inject({ method, url, payload, headers: { authorization: 'Bearer t', host: `127.0.0.1:${config.port}`, ...(method === 'POST' ? { origin: `http://127.0.0.1:${config.port}` } : {}) } });
+    expect((await portal('GET', '/portal/api/status')).json()).toMatchObject({ connectionsCount: 0, features: { discover: true } });
+    expect((await portal('POST', '/portal/api/connections/discover/start', { tenantId: 'nope' })).statusCode).toBe(400);
+    expect((await portal('POST', '/portal/api/connections/discover/start', {})).json().state).toBe('pending');
+    await waitFor(() => connections.discoveryView().state === 'ready');
+    expect((await portal('POST', '/portal/api/connections/discover/add', { subscriptionIds: [S1] })).json().added).toHaveLength(1);
+    expect((await portal('GET', '/portal/api/status')).json().connectionsCount).toBe(1);
   });
 });

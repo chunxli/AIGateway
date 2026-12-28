@@ -11,6 +11,7 @@ import { DataManagement } from './pages/Operations';
 import { Benchmark } from './pages/Benchmark';
 import { Inventory } from './pages/Inventory';
 import { Clients } from './pages/Clients';
+import { AddSubscription } from './pages/AddSubscription';
 import { CostAlertDialog, Costs, type CostState } from './pages/Costs';
 import './style.css';
 
@@ -62,6 +63,10 @@ function App() {
 
   // Cost alerts come from the status payload; a light poll of the stored results (no Azure call) keeps them current.
   const [alerts, setAlerts] = useState<CostAlert[]>([]);
+  // First run: with no Azure subscription yet, the add-subscription dialog opens once per browser session.
+  const [onboarding, setOnboarding] = useState(false);
+  const needsSubscription = status?.mode === 'azure' && !!status.features?.discover && status.connectionsCount === 0;
+  useEffect(() => { if (token && needsSubscription && !sessionStorage.getItem('aigw-onboarding-dismissed')) setOnboarding(true); }, [token, needsSubscription]);
   useEffect(() => { setAlerts(status?.costAlerts ?? []); }, [status?.costAlerts]);
   const costsEnabled = !!status?.features?.costs;
   useEffect(() => {
@@ -118,6 +123,8 @@ function App() {
         <button className="button small ghost" onClick={() => { setToken(''); setStatus(null); setSection('overview'); }}><Icon name="logout" size={15} />退出</button>
       </div></header>
       <main className="content">
+        {needsSubscription && !onboarding && <div className="banner warn signin-banner" role="status"><Icon name="inventory" size={16} /><div><strong>还没有添加 Azure 订阅。</strong>登录你的 Azure 账号并选择订阅后，就能同步 Foundry 部署并接入 VS Code 与 Copilot CLI。</div><button className="button small" onClick={() => setOnboarding(true)}>添加订阅</button></div>}
+        {onboarding && <AddSubscription ctx={ctx} onClose={() => { sessionStorage.setItem('aigw-onboarding-dismissed', '1'); setOnboarding(false); }} onManual={() => { sessionStorage.setItem('aigw-onboarding-dismissed', '1'); setOnboarding(false); ctx.navigate('inventory'); }} />}
         {!!status.signInRequired?.length && section !== 'inventory' && <div className="banner warn signin-banner" role="status"><Icon name="key" size={16} /><div><strong>需要登录：</strong>{status.signInRequired.map(c => `${c.label}（${c.models.join('、')}）`).join('；')}。这些模型的调用会返回 401，直到在资源盘点页完成浏览器登录。</div><button className="button small" onClick={() => ctx.navigate('inventory')}>去登录</button></div>}
         {error && <div className="error" role="alert"><Icon name="alert" size={16} /><span>{error}</span><button className="icon-button small" aria-label="关闭提示" onClick={() => setError('')}><Icon name="close" size={14} /></button></div>}
         <Page ctx={ctx} key={section} />

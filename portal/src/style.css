@@ -446,3 +446,13 @@ tr.clickable:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 .model-settings td small.cell-muted { display: block; font-size: 11px; }
 .model-settings select { min-width: 84px; padding: 5px 8px; }
 .num-input { width: 110px; text-align: right; padding: 5px 8px; }
+
+/* Onboarding */
+.onboarding .plain-list { margin: 8px 0 4px; padding-left: 18px; line-height: 1.8; }
+.tenant-list { display: grid; gap: 12px; max-height: 50vh; overflow: auto; margin: 6px 0; }
+.tenant-block { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.tenant-head { display: flex; align-items: center; gap: 10px; padding: 9px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 13px; }
+.tenant-head small { flex: 1; }
+.tenant-block > p { margin: 10px 12px; }
+.picker-item.disabled { opacity: .65; cursor: default; }
+.picker-item > .pill { flex: 0 0 auto; }

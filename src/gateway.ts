@@ -149,8 +149,9 @@ export function createGateway(options: GatewayOptions) {
     mode: config.mode, database: options.databaseKind ?? (process.env.DATABASE_URL ? 'postgresql' : 'ephemeral'),
     upstreamIdentity: identity.status(),
     defaultConnectionAuth: connections?.all().find(c => c.id === 'default')?.auth,
+    connectionsCount: connections ? connections.all().length : null,
     quota: options.guard?.snapshot() ?? null, compatibility: compatibilitySettings.snapshot(), prices,
-    features: { paging: true, rateLimit: true, maintenance: !!options.maintenance, inventory: !!options.inventory, benchmark: true, connections: !!connections, capture: true, clientSetup: true, reconcile: !!(options.costs && options.inventory), defaultConnectionSwitch: !!connections, quickAdd: !!(options.registry && options.inventory), costs: !!options.costs },
+    features: { paging: true, rateLimit: true, maintenance: !!options.maintenance, inventory: !!options.inventory, benchmark: true, connections: !!connections, discover: !!connections, capture: true, clientSetup: true, reconcile: !!(options.costs && options.inventory), defaultConnectionSwitch: !!connections, quickAdd: !!(options.registry && options.inventory), costs: !!options.costs },
     costAlerts: options.costs?.alerts() ?? [],
     // Browser-login connections that serve models but are not signed in: calls to those models fail with 401.
     signInRequired: (connections?.list() ?? []).filter(c => c.auth === 'browser' && c.status.state !== 'connected')
@@ -266,6 +267,10 @@ export function createGateway(options: GatewayOptions) {
   app.post('/portal/api/inventory/deployments', async request => await needInventory().createDeployment(request.body));
   app.get('/portal/api/connections', async () => ({ connections: needConnections().list() }));
   app.post('/portal/api/connections', async request => ({ connections: await needConnections().add(request.body) }));
+  app.get('/portal/api/connections/discover', async () => needConnections().discoveryView());
+  app.post('/portal/api/connections/discover/start', async request => needConnections().discoverStart(request.body));
+  app.post('/portal/api/connections/discover/cancel', async () => needConnections().discoverCancel());
+  app.post('/portal/api/connections/discover/add', async request => await needConnections().discoverAdd(request.body));
   app.post('/portal/api/connections/settings', async request => ({ connections: await needConnections().setPersistLogins(request.body), persistLogins: needConnections().persistLogins }));
   app.post('/portal/api/connections/default/auth', async request => ({ connections: await needConnections().setDefaultAuth(request.body) }));
   app.post('/portal/api/connections/:id/remove', async request => ({ connections: await needConnections().remove(param(request), id => !!options.registry?.usesConnection(id) || !!options.inventory?.connectionInUse(id)) }));

@@ -103,7 +103,7 @@ export function Overview({ ctx }: { ctx: Ctx }) {
         <p className="muted">默认模型使用资源盘点中默认订阅的登录状态，不会使用此处原有的 Portal 或 Azure CLI 身份。重启后需要重新登录。</p>
         <button className="button" onClick={() => ctx.navigate('inventory')}>管理订阅登录</button>
       </section>}
-      {status.mode === 'azure' && identity && status.defaultConnectionAuth !== 'browser' && <section className="card panel">
+      {status.mode === 'azure' && identity && (status.features?.connections ? status.defaultConnectionAuth === 'azure-cli' : true) && <section className="card panel">
         <div className="panel-title"><div><h2>Foundry 上游身份</h2><p>本地单用户开发身份</p></div><span className={`pill ${identity.state === 'failed' ? 'bad' : identity.state === 'pending' ? 'warn' : 'ok'}`}>{identityLabel}</span></div>
         <p className="muted">{identity.state === 'pending' ? '正在等待系统浏览器中的 Microsoft Entra 登录。完成验证后此页自动更新；原有身份在成功前继续生效。' : identity.state === 'connected' ? '已获取上游令牌，Azure Identity 会静默续期，失效时需重新登录。' : identity.state === 'disconnected' ? '上游身份已断开；不会自动切换到 Azure CLI。' : identity.state === 'failed' ? identity.message : '目前使用本机 Azure CLI 身份，也可以改用浏览器登录 Entra。'}</p>
         <div className="actions identity-actions">{identity.state === 'pending' ? <button className="button" onClick={() => void identityAction('cancel')}>取消登录</button> : <button className="button" onClick={() => void identityAction('start')}><Icon name="key" size={15} />使用浏览器登录 Entra</button>}{identity.state === 'connected' && identity.source === 'portal' && <button className="button ghost" onClick={() => void identityAction('disconnect')}>断开</button>}</div>

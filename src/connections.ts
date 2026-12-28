@@ -10,7 +10,7 @@ import { GatewayError } from './providers.ts';
 export const MANAGEMENT_SCOPE = 'https://management.azure.com/.default';
 interface Token { token: string; expiresOnTimestamp: number }
 export interface ConnectionCredential {
-  getToken(scope: string, options?: { abortSignal?: AbortSignal }): Promise<Token | null>;
+  getToken(scope: string, options?: { abortSignal?: AbortSignal; tenantId?: string }): Promise<Token | null>;
   authenticate?(scope: string, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
 }
 /** persist: use the encrypted on-disk token cache; record: the account to resume silently after a restart. */
@@ -24,7 +24,8 @@ export interface LoginPersistence {
   available: boolean;
   saveRecord(id: string, record: AuthenticationRecord): Promise<void>;
   loadRecord(id: string): Promise<AuthenticationRecord | null>;
-  forget(id: string): Promise<void>;
+  /** Deletes the saved account record and, when given, the token cache files of that name. */
+  forget(id: string, cache: string | null): Promise<void>;
 }
 export const cacheName = (id: string) => `aigw-${id}`;
 export function fileLoginPersistence(recordsDir: string, cacheDir: string, available: boolean): LoginPersistence {
@@ -36,7 +37,7 @@ export function fileLoginPersistence(recordsDir: string, cacheDir: string, avail
       try { return deserializeAuthenticationRecord(await readFile(file(id), 'utf8')); }
       catch { return null; }
     },
-    async forget(id) { await unlink(file(id)).catch(() => {}); await forgetTokenCache(cacheDir, cacheName(id)); },
+    async forget(id, cache) { await unlink(file(id)).catch(() => {}); if (cache) await forgetTokenCache(cacheDir, cache); },
   };
 }
 const noPersistence: LoginPersistence = { available: false, saveRecord: async () => {}, loadRecord: async () => null, forget: async () => {} };
@@ -48,6 +49,8 @@ const connectionSchema = z.object({
   subscriptionId: z.guid(),
   auth: z.enum(['azure-cli', 'browser']),
   loginHint: z.string().trim().max(200).optional(),
+  // Token cache shared by subscriptions added from one account login; defaults to one per connection.
+  cache: z.string().regex(/^aigw-[a-z0-9-]{1,60}$/).optional(),
 }).strict();
 export type ConnectionConfig = z.infer<typeof connectionSchema>;
 const defaultOverrideSchema = z.object({ tenantId: z.guid(), subscriptionId: z.guid(), auth: z.literal('browser') }).strict();
@@ -89,16 +92,22 @@ export class AzureConnections {
   private readonly persistence: LoginPersistence;
   /** Opt-in: keep browser logins across restarts. Off by default. */
   persistLogins = false;
-  constructor(config: Config, path: string, factory?: CredentialFactory, persistence: LoginPersistence = noPersistence) {
+  private readonly fetcher: typeof fetch;
+  private readonly discoveryFactory: DiscoveryFactory;
+  private discovery = newDiscovery();
+  constructor(config: Config, path: string, factory?: CredentialFactory, persistence: LoginPersistence = noPersistence, extras: ConnectionExtras = {}) {
     this.config = config; this.path = path; this.persistence = persistence;
     this.factory = factory ?? ((c, o) => c.auth === 'azure-cli'
       // az rejects --tenant together with --subscription; the subscription determines its tenant.
       ? new AzureCliCredential({ subscription: c.subscriptionId, processTimeoutInMs: 30000 })
       : new InteractiveBrowserCredential({ tenantId: c.tenantId, loginHint: c.loginHint, disableAutomaticAuthentication: true,
-        ...(o?.persist ? { tokenCachePersistenceOptions: { enabled: true, name: cacheName(c.id) }, ...(o.record ? { authenticationRecord: o.record } : {}) } : {}) }));
+        ...(o?.persist ? { tokenCachePersistenceOptions: { enabled: true, name: c.cache ?? cacheName(c.id) }, ...(o.record ? { authenticationRecord: o.record } : {}) } : {}) }));
+    this.fetcher = extras.fetcher ?? fetch;
+    this.discoveryFactory = extras.discovery ?? (o => new InteractiveBrowserCredential({ ...(o.tenantId ? { tenantId: o.tenantId } : {}), additionallyAllowedTenants: ['*'], disableAutomaticAuthentication: true,
+      ...(o.persist ? { tokenCachePersistenceOptions: { enabled: true, name: o.cache } } : {}) }));
   }
-  static async load(config: Config, path: string, factory?: CredentialFactory, persistence?: LoginPersistence): Promise<AzureConnections> {
-    const c = new AzureConnections(config, path, factory, persistence);
+  static async load(config: Config, path: string, factory?: CredentialFactory, persistence?: LoginPersistence, extras?: ConnectionExtras): Promise<AzureConnections> {
+    const c = new AzureConnections(config, path, factory, persistence, extras);
     try {
       const saved = fileSchema.parse(JSON.parse(await readFile(path, 'utf8')));
       c.custom = saved.connections;
@@ -142,7 +151,7 @@ export class AzureConnections {
     await this.save(this.custom, next);
     this.warning = null;
     this.dispose('default');
-    await this.persistence.forget('default');
+    await this.persistence.forget('default', cacheName('default'));
     return this.list();
   }
 
@@ -159,10 +168,10 @@ export class AzureConnections {
   }
   async remove(id: string, inUse: (id: string) => boolean): Promise<ConnectionView[]> {
     if (id === 'default') throw new GatewayError(400, 'connection_builtin', 'The default connection comes from the Gateway configuration and cannot be removed.');
-    this.get(id);
+    const c = this.get(id);
     if (inUse(id)) throw new GatewayError(409, 'connection_in_use', 'Gateway models still use this connection. Remove those models first.');
     this.dispose(id);
-    await this.persistence.forget(id);
+    await this.forgetLogin(c);
     await this.save(this.custom.filter(c => c.id !== id));
     return this.list();
   }
@@ -183,7 +192,7 @@ export class AzureConnections {
       try {
         // A new credential per login keeps each connection's MSAL cache separate.
         const persist = this.persistLogins;
-        if (persist) await this.persistence.forget(c.id);
+        if (persist) await this.forgetLogin(c);
         const credential = this.factory(c, { persist });
         const record = await credential.authenticate?.(MANAGEMENT_SCOPE, { abortSignal: controller.signal });
         const token = await credential.getToken(MANAGEMENT_SCOPE, { abortSignal: controller.signal });
@@ -209,7 +218,7 @@ export class AzureConnections {
     const c = this.get(id);
     const r = this.state(c);
     this.cancel(id);
-    if (c.auth === 'browser') { r.credential = undefined; r.status = { state: 'disconnected', message: '已断开，需要重新登录。' }; void this.persistence.forget(id); }
+    if (c.auth === 'browser') { r.credential = undefined; r.status = { state: 'disconnected', message: '已断开，需要重新登录。' }; void this.forgetLogin(c); }
     r.cache.clear();
     return { ...r.status };
   }
@@ -239,7 +248,7 @@ export class AzureConnections {
       } catch {
         if (generation !== r.generation) return;
         r.status = { state: 'disconnected', message: '上次保存的登录已过期或失效，请重新登录。' };
-        await this.persistence.forget(c.id);
+        await this.forgetLogin(c);
       }
     }));
     return restored;
@@ -251,10 +260,137 @@ export class AzureConnections {
     if (parsed.data.enabled && !this.persistence.available) throw new GatewayError(400, 'persistence_unavailable', 'Keeping logins across restarts needs Windows DPAPI and is not available here.');
     if (parsed.data.enabled && parsed.data.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm that sign-in tokens will be stored encrypted on this machine.');
     await this.save(this.custom, this.defaultOverride ?? null, parsed.data.enabled);
-    if (!parsed.data.enabled) for (const c of this.all()) await this.persistence.forget(c.id);
+    if (!parsed.data.enabled) for (const c of this.all()) await this.persistence.forget(c.id, c.cache ?? cacheName(c.id));
     return this.list();
   }
   persistenceAvailable(): boolean { return this.persistence.available; }
+  /** Deletes a connection's saved login; a token cache shared with other connections is kept. */
+  private async forgetLogin(c: ConnectionConfig): Promise<void> {
+    const cache = c.cache ?? cacheName(c.id);
+    const shared = this.all().some(o => o.id !== c.id && (o.cache ?? cacheName(o.id)) === cache);
+    await this.persistence.forget(c.id, shared ? null : cache);
+  }
+
+  /**
+   * Account-first onboarding: one browser login lists the tenants and subscriptions that account can
+   * see (read-only ARM calls), and the chosen subscriptions become browser connections that reuse that
+   * login. Tenants that need their own sign-in (MFA, conditional access) can be signed in separately.
+   */
+  discoveryView(): DiscoveryView {
+    const d = this.discovery;
+    const existing = new Set(this.all().map(c => `${c.tenantId}/${c.subscriptionId}`.toLowerCase()));
+    const tenants = [...d.tenants.values()].sort((a, b) => (a.name ?? a.tenantId).localeCompare(b.name ?? b.tenantId));
+    return {
+      state: d.state, message: d.message, account: d.username, tenants,
+      subscriptions: [...d.subscriptions.values()].map(sub => ({ ...sub, tenantName: d.tenants.get(sub.tenantId)?.name ?? null, added: existing.has(`${sub.tenantId}/${sub.subscriptionId}`.toLowerCase()) }))
+        .sort((a, b) => (a.tenantName ?? a.tenantId).localeCompare(b.tenantName ?? b.tenantId) || a.name.localeCompare(b.name)),
+    };
+  }
+  discoverStart(value: unknown): DiscoveryView {
+    const parsed = z.object({ tenantId: z.guid().optional() }).strict().safeParse(value ?? {});
+    if (!parsed.success) throw new GatewayError(400, 'invalid_tenant', 'tenantId must be a GUID.');
+    const d = this.discovery;
+    if (d.pending) throw new GatewayError(409, 'discovery_in_progress', 'A sign-in is already in progress.');
+    const tenantId = parsed.data.tenantId?.toLowerCase();
+    if (!tenantId) { d.accounts.clear(); d.tenants.clear(); d.subscriptions.clear(); d.username = null; }
+    const controller = new AbortController();
+    const generation = ++d.generation;
+    d.pending = controller;
+    d.state = 'pending';
+    d.message = tenantId ? '已打开浏览器，请登录该租户。' : '已打开系统默认浏览器，请用你的 Azure 账号登录。';
+    const timer = setTimeout(() => { if (generation === d.generation) { d.generation++; d.pending = undefined; controller.abort(); d.state = 'failed'; d.message = '浏览器登录等待超时，请重新发起。'; } }, 10 * 60_000);
+    timer.unref();
+    void (async () => {
+      const signal = controller.signal;
+      try {
+        const persist = this.persistLogins;
+        const cache = `aigw-acct-${randomUUID().slice(0, 8)}`;
+        const credential = this.discoveryFactory({ tenantId, persist, cache });
+        const record = await credential.authenticate?.(MANAGEMENT_SCOPE, { abortSignal: signal });
+        const account: DiscoveryAccount = { credential, record: isRecord(record) ? record : null, cache, username: isRecord(record) ? record.username ?? null : null };
+        const first = await credential.getToken(MANAGEMENT_SCOPE, { abortSignal: signal, ...(tenantId ? { tenantId } : {}) });
+        if (!first?.token) throw new Error('Missing access token');
+        // For a single-tenant sign-in the tenant list only supplies its display name.
+        const tenantRows = tenantId ? await this.armList(first.token, '/tenants?api-version=2022-12-01', signal).catch(() => []) : await this.armList(first.token, '/tenants?api-version=2022-12-01', signal);
+        const listed = tenantRows.map(t => ({
+          tenantId: String(t.tenantId ?? '').toLowerCase(), name: typeof t.displayName === 'string' ? t.displayName : null, domain: typeof t.defaultDomain === 'string' ? t.defaultDomain : null,
+        })).filter(t => t.tenantId);
+        const targets = tenantId ? [listed.find(t => t.tenantId === tenantId) ?? d.tenants.get(tenantId) ?? { tenantId, name: null, domain: null }] : listed;
+        const key = tenantId ?? 'home';
+        d.accounts.set(key, account);
+        for (const t of targets) {
+          try {
+            const token = t.tenantId === (account.record?.tenantId ?? '').toLowerCase() || t.tenantId === tenantId ? first : await credential.getToken(MANAGEMENT_SCOPE, { abortSignal: signal, tenantId: t.tenantId });
+            if (!token?.token) throw new Error('Missing access token');
+            const subs = await this.armList(token.token, '/subscriptions?api-version=2022-12-01', signal);
+            for (const sub of subs) {
+              const sid = String(sub.subscriptionId ?? '').toLowerCase();
+              const tid = String(sub.tenantId ?? t.tenantId).toLowerCase();
+              if (!sid || tid !== t.tenantId) continue;
+              d.subscriptions.set(sid, { subscriptionId: sid, tenantId: tid, name: typeof sub.displayName === 'string' && sub.displayName ? sub.displayName : sid, state: typeof sub.state === 'string' ? sub.state : null });
+            }
+            d.tenants.set(t.tenantId, { ...t, error: null, account: key });
+          } catch (error) {
+            if (signal.aborted) throw error;
+            const previous = d.tenants.get(t.tenantId);
+            if (!previous || previous.error) d.tenants.set(t.tenantId, { ...t, error: tenantError(error), account: null });
+          }
+        }
+        if (generation !== d.generation) return;
+        d.username ??= account.username;
+        d.state = 'ready';
+        d.message = undefined;
+      } catch (error) {
+        if (generation === d.generation) { d.state = 'failed'; d.message = signal.aborted ? '已取消。' : error instanceof GatewayError ? error.message : authError(error); }
+      } finally {
+        clearTimeout(timer);
+        if (generation === d.generation) d.pending = undefined;
+      }
+    })();
+    return this.discoveryView();
+  }
+  discoverCancel(): DiscoveryView {
+    const d = this.discovery;
+    if (d.pending) { d.generation++; d.pending.abort(); d.pending = undefined; d.state = d.subscriptions.size ? 'ready' : 'idle'; d.message = undefined; }
+    return this.discoveryView();
+  }
+  /** Adds the chosen discovered subscriptions as browser connections already signed in with that account. */
+  async discoverAdd(value: unknown): Promise<{ connections: ConnectionView[]; added: string[] }> {
+    const parsed = z.object({ subscriptionIds: z.array(z.guid()).min(1).max(50) }).strict().safeParse(value);
+    if (!parsed.success) throw new GatewayError(400, 'invalid_subscriptions', 'Choose at least one subscription.');
+    const d = this.discovery;
+    const plans: { config: ConnectionConfig; account: DiscoveryAccount }[] = [];
+    for (const raw of parsed.data.subscriptionIds) {
+      const sub = d.subscriptions.get(raw.toLowerCase());
+      const tenant = sub ? d.tenants.get(sub.tenantId) : undefined;
+      const account = tenant?.account ? d.accounts.get(tenant.account) : undefined;
+      if (!sub || !account) throw new GatewayError(400, 'subscription_not_discovered', 'This subscription is not in the latest sign-in result. Sign in again.');
+      if (this.all().some(c => c.tenantId.toLowerCase() === sub.tenantId && c.subscriptionId.toLowerCase() === sub.subscriptionId)) continue;
+      const config = connectionSchema.parse({ id: `sub-${sub.subscriptionId.slice(0, 8)}-${randomUUID().slice(0, 4)}`, label: sub.name.slice(0, 60).trim() || sub.subscriptionId, tenantId: sub.tenantId, subscriptionId: sub.subscriptionId, auth: 'browser', ...(account.username ? { loginHint: account.username.slice(0, 200) } : {}), cache: account.cache });
+      plans.push({ config, account });
+    }
+    if (plans.length) await this.save([...this.custom, ...plans.map(p => p.config)]);
+    for (const { config: c, account } of plans) {
+      const r = this.state(c);
+      const tenantId = c.tenantId;
+      r.credential = { getToken: (scope, o) => account.credential.getToken(scope, { ...o, tenantId }) };
+      r.status = { state: 'connected', message: account.username ? `已用 ${account.username} 登录` : undefined };
+      if (this.persistLogins && account.record) await this.persistence.saveRecord(c.id, account.record).catch(() => {});
+    }
+    return { connections: this.list(), added: plans.map(p => p.config.id) };
+  }
+  private async armList(token: string, path: string, signal: AbortSignal): Promise<Record<string, unknown>[]> {
+    const items: Record<string, unknown>[] = [];
+    let url: string | null = `https://management.azure.com${path}`;
+    for (let page = 0; url && page < 10; page++) {
+      const r: Response = await this.fetcher(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
+      if (!r.ok) throw new GatewayError(502, 'arm_list_failed', r.status === 403 ? '没有列出订阅的权限（403）。' : `Azure 资源管理器返回 ${r.status}。`);
+      const body = await r.json() as { value?: unknown; nextLink?: unknown };
+      if (Array.isArray(body.value)) items.push(...body.value.filter((v): v is Record<string, unknown> => !!v && typeof v === 'object'));
+      url = typeof body.nextLink === 'string' && body.nextLink.startsWith('https://management.azure.com/') ? body.nextLink : null;
+    }
+    return items;
+  }
 
   /** Bearer token for one connection and scope. Errors never fall back to another connection. */
   async token(id: string, scope: string, signal?: AbortSignal): Promise<string> {
@@ -297,3 +433,27 @@ export class AzureConnections {
 }
 
 const isRecord = (v: unknown): v is AuthenticationRecord => !!v && typeof v === 'object' && 'homeAccountId' in v && 'tenantId' in v;
+
+export type DiscoveryFactory = (o: { tenantId?: string; persist: boolean; cache: string }) => ConnectionCredential;
+export interface ConnectionExtras { fetcher?: typeof fetch; discovery?: DiscoveryFactory }
+interface DiscoveryAccount { credential: ConnectionCredential; record: AuthenticationRecord | null; cache: string; username: string | null }
+export interface DiscoveredTenant { tenantId: string; name: string | null; domain: string | null; error: string | null; account: string | null }
+export interface DiscoveredSubscription { subscriptionId: string; tenantId: string; name: string; state: string | null }
+export interface DiscoveryView {
+  state: 'idle' | 'pending' | 'ready' | 'failed'; message?: string; account: string | null;
+  tenants: DiscoveredTenant[]; subscriptions: (DiscoveredSubscription & { tenantName: string | null; added: boolean })[];
+}
+function newDiscovery() {
+  return {
+    state: 'idle' as DiscoveryView['state'], message: undefined as string | undefined, generation: 0, pending: undefined as AbortController | undefined,
+    accounts: new Map<string, DiscoveryAccount>(), tenants: new Map<string, DiscoveredTenant>(), subscriptions: new Map<string, DiscoveredSubscription>(), username: null as string | null,
+  };
+}
+function tenantError(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  const code = /\bAADSTS\d{5,}\b/.exec(message)?.[0];
+  if (/AADSTS(50076|50079|50158|53003|50072)|interaction_required|AuthenticationRequired/i.test(message))
+    return `该租户需要额外验证（MFA 或条件访问）${code ? `，${code}` : ''}：点击“登录此租户”单独登录。`;
+  if (error instanceof GatewayError) return error.message;
+  return code ? `无法访问该租户（${code}）。` : '无法访问该租户。';
+}
