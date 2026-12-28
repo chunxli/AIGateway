@@ -1,0 +1,42 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "AI Gateway: local mock",
+			"type": "process",
+			"command": "node",
+			"args": [
+				"dist\\src\\main.js"
+			],
+			"options": {
+				"cwd": "${workspaceFolder}",
+				"env": {
+					"GATEWAY_CONFIG": "config\\gateway.example.json",
+					"ALLOW_REAL_UPSTREAM": "0",
+					"DATABASE_URL": "",
+					"NODE_ENV": "development"
+				}
+			},
+			"isBackground": true,
+			"problemMatcher": []
+		},
+		{
+			"label": "AI Gateway: local Azure",
+			"type": "process",
+			"command": "node",
+			"args": [
+				"dist\\src\\main.js"
+			],
+			"options": {
+				"cwd": "${workspaceFolder}",
+				"env": {
+					"GATEWAY_CONFIG": "config\\gateway.local.json",
+					"ALLOW_REAL_UPSTREAM": "1",
+					"NODE_ENV": "development"
+				}
+			},
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}

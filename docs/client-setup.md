@@ -1,0 +1,89 @@
+# Client setup
+
+Sources verified during implementation:
+- [VS Code model providers](https://code.visualstudio.com/docs/agent-customization/model-providers)
+- [Copilot CLI adding models](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-llm-models)
+- [CLI provider configuration reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference#providersjson)
+
+These are different registries; neither is assumed to discover the Gateway catalog.
+Installed client versions and executed acceptance are recorded in [acceptance](acceptance.md).
+
+## VS Code
+
+Run `Chat: Manage Language Models`, select Custom Endpoint, then edit
+`chatLanguageModels.json` using the `vscode` array from `npm run clients`.
+Messages and Responses models specify full local URLs and per-model `apiType`.
+`apiKey: "${input:aiGatewayLocalKey}"` uses VS Code secret input; paste the local
+credential from the clipboard. `Authorization: "Bearer ${apiKey}"` overrides
+the protocol's inferred auth header. Do not paste a literal credential in JSON.
+
+Copilot harness requires `chat.agentHost.byokModels.enabled`; policy may also
+restrict BYOK. Changes to this setting or existing provider registrations require
+your confirmation. Remote hosts cannot reach your local loopback gateway.
+
+Set `statefulResponses:false` for stateless deployments, so full tool history is
+sent rather than `previous_response_id`. Stateful deployments require affinity
+storage; unknown or changed routes fail instead of falling back to another model.
+
+## Copilot CLI
+
+Use the `cli` object from `npm run clients` as a **private alternative**
+`providers.json`. `COPILOT_PROVIDERS_CONFIG` selects this file, preserving the
+default registry. Messages uses `type:anthropic` and a host base URL; Responses
+uses `type:openai`, a `/v1` base URL and `wireApi:responses`.
+
+`apiKeyCommand` executes the compiled local credential reader per request.
+This is documented support for CLI, not an assumption about VS Code.
+Do not use static `bearerToken` or `apiKey` fields, which the CLI stores plaintext.
+Generated commands use absolute Node and script paths; rebuild after moving the repo.
+
+```powershell
+$env:COPILOT_PROVIDERS_CONFIG = '<private-generated-file>'
+copilot --model ai-gateway-messages/mock-claude
+```
+
+## One-click setup from the Portal
+
+The **客户端接入** page writes the Gateway's current models into the user's own client
+files, after a preview and a confirmation:
+
+- VS Code: `%APPDATA%\Code\User\chatLanguageModels.json` (and Insiders when installed).
+- Copilot CLI: `COPILOT_PROVIDERS_CONFIG` if set for the Gateway process, otherwise
+  `~/.copilot/providers.json`.
+
+Only Gateway-owned entries change: the VS Code provider named "AI Gateway", and the
+CLI providers `ai-gateway-messages` / `ai-gateway-responses` and their models. Other
+providers, models, unknown keys and the VS Code provider's `apiKey` input reference
+are kept. Gateway-generated model fields overwrite the same fields; extra fields the
+user added stay. A client model is removed only when the Gateway no longer has that
+model. Models whose limits or tool support are unknown get no entry and an existing
+client entry for them is left as is. The write refuses JSONC files, refuses when the
+file changed since the preview, makes a timestamped backup next to the file, and
+writes atomically. Paths are fixed by the Gateway; the Portal cannot choose a path.
+No credential is written: VS Code asks for `aiGatewayLocalKey` once (the page has a
+copy button) and keeps it in its secret storage; the CLI runs `apiKeyCommand`.
+Restart the CLI after an update; VS Code reloads the file itself.
+
+Client entries are generated from each model's limits and capabilities. Those can be
+set on the same page (**模型参数**), kept in `.local/model-settings-<mode>.json` without
+rewriting the config file, reset to the config values, or explicitly imported from
+the values already present in a client file. They are never guessed.
+
+## Confirmed merge utility
+
+```powershell
+npm run clients -- vscode '<existing-provider-file>'
+npm run clients -- cli '<existing-provider-file>'
+# After examining the preview and explicitly confirming:
+npm run clients -- cli '<existing-provider-file>' --confirm
+```
+
+Preview prints only new entries, never existing credentials. A timestamped backup
+is made before a confirmed merge. Colliding Gateway groups are refused. Existing
+entries and extra CLI keys are retained. Only strict JSON is accepted: JSONC
+requires manual merge to preserve comments. The implementation does not auto-edit
+settings, remove providers, or change the current model.
+
+Unknown upstream limits/capabilities need verified documentation or explicit
+operator values before live-client configuration is generated; client defaults
+must not be mistaken for a model's supported context window.

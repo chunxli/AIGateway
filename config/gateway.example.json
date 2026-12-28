@@ -1,0 +1,33 @@
+{
+  "mode": "mock",
+  "port": 4317,
+  "timeoutMs": 120000,
+  "models": [
+    {
+      "id": "mock-claude",
+      "baseModel": "mock-claude",
+      "version": null,
+      "protocol": "messages",
+      "resource": "mock",
+      "deployment": "mock-claude",
+      "endpoint": "http://127.0.0.1:4318/v1/messages",
+      "scope": "https://ai.azure.com/.default",
+      "capabilities": { "tools": true, "vision": false, "reasoning": false },
+      "limits": { "input": 32768, "output": 512 },
+      "stateful": false
+    },
+    {
+      "id": "mock-gpt",
+      "baseModel": "mock-gpt",
+      "version": null,
+      "protocol": "responses",
+      "resource": "mock",
+      "deployment": "mock-gpt",
+      "endpoint": "http://127.0.0.1:4318/v1/responses",
+      "scope": "https://ai.azure.com/.default",
+      "capabilities": { "tools": true, "vision": false, "reasoning": true },
+      "limits": { "input": 32768, "output": 512 },
+      "stateful": false
+    }
+  ]
+}

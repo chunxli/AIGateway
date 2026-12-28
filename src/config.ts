@@ -1,0 +1,59 @@
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { join } from 'node:path';
+
+const capability = z.boolean().nullable();
+export const modelSchema = z.object({
+  id: z.string().min(1),
+  baseModel: z.string().min(1),
+  version: z.string().nullable(),
+  protocol: z.enum(['messages', 'responses']),
+  resource: z.string().min(1),
+  deployment: z.string().min(1),
+  endpoint: z.url(),
+  scope: z.string().default('https://ai.azure.com/.default'),
+  capabilities: z.object({ tools: capability, vision: capability, reasoning: capability }),
+  limits: z.object({ input: z.number().int().positive().nullable(), output: z.number().int().positive().nullable() }),
+  stateful: z.boolean().default(false),
+  verifiedThinkingBinding: z.boolean().default(false),
+  // auto follows the documented preserved-thinking model list; override per deployment when verified otherwise.
+  thinkingBinding: z.enum(['auto', 'supported', 'unsupported']).default('auto'),
+  // Azure connection used for inference tokens; omitted means the default Gateway identity.
+  connection: z.string().regex(/^[a-z0-9-]{1,40}$/).optional(),
+}).strict();
+export const configSchema = z.object({
+  mode: z.enum(['mock', 'azure']).default('mock'),
+  port: z.number().int().min(1).max(65535).default(4317),
+  timeoutMs: z.number().int().positive().default(120000),
+  tenantId: z.uuid().optional(),
+  subscriptionId: z.uuid().optional(),
+  models: z.array(modelSchema).min(1),
+}).strict().superRefine((c, ctx) => {
+  if (new Set(c.models.map(m => m.id)).size !== c.models.length)
+    ctx.addIssue({ code: 'custom', message: 'Duplicate platform model ID' });
+  if (c.mode === 'azure' && !c.tenantId)
+    ctx.addIssue({ code: 'custom', message: 'Azure mode requires an explicit tenantId' });
+  if (c.mode === 'mock' && new Set(c.models.map(m => new URL(m.endpoint).origin)).size !== 1)
+    ctx.addIssue({ code: 'custom', message: 'Local mock models must share one upstream origin' });
+  for (const m of c.models) {
+    const u = new URL(m.endpoint);
+    if (u.username || u.password || u.search || u.hash)
+      ctx.addIssue({ code: 'custom', message: 'Endpoint must not contain credentials, query, or fragment' });
+    if (c.mode === 'mock' && (u.protocol !== 'http:' || u.hostname !== '127.0.0.1'))
+      ctx.addIssue({ code: 'custom', message: 'Mock endpoints must use HTTP on 127.0.0.1' });
+    if (c.mode === 'azure' && (u.protocol !== 'https:' || !u.hostname.endsWith('.services.ai.azure.com')))
+      ctx.addIssue({ code: 'custom', message: 'Azure endpoints must use HTTPS on services.ai.azure.com' });
+    if (!u.pathname.endsWith(`/v1/${m.protocol}`))
+      ctx.addIssue({ code: 'custom', message: 'Endpoint path must match its native protocol' });
+  }
+});
+export type Model = z.infer<typeof modelSchema>;
+export type Config = z.infer<typeof configSchema>;
+const preservedThinkingModels = /^claude-(?:(?:opus|sonnet)-5-[56]|haiku-5-5|(?:fable|mythos)-5-[12])$/i;
+export function supportsThinkingBinding(model: Model): boolean {
+  if (model.protocol !== 'messages' || model.capabilities.reasoning === false || model.thinkingBinding === 'unsupported') return false;
+  return model.thinkingBinding === 'supported' || model.verifiedThinkingBinding || preservedThinkingModels.test(model.baseModel);
+}
+export async function loadConfig(path = process.env.GATEWAY_CONFIG ?? join('config', 'gateway.example.json')): Promise<Config> {
+  return configSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+}

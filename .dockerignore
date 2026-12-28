@@ -1,0 +1,9 @@
+.git
+node_modules
+dist
+portal-dist
+.local
+.env*
+config/*.local.json
+tests
+docs

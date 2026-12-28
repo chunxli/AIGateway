@@ -1,0 +1,47 @@
+[
+  {
+    "baseModels": ["claude-opus-5-5"],
+    "currency": "USD",
+    "unit": "per_1m_tokens",
+    "input": 4,
+    "output": 20,
+    "cacheRead": 0.2,
+    "cacheWrite5m": 5,
+    "cacheWrite1h": 8,
+    "source": "public",
+    "sourceUrl": "https://platform.claude.com/docs/en/models/opus-5-5/overview",
+    "effectiveFrom": null,
+    "retrievedAt": "2026-12-25",
+    "note": "Claude API list price. Foundry/Marketplace billing, regional inference and fast mode may differ; confirm against Azure Cost Management."
+  },
+  {
+    "baseModels": ["claude-sonnet-5-5"],
+    "currency": "USD",
+    "unit": "per_1m_tokens",
+    "input": 2,
+    "output": 10,
+    "cacheRead": 0.1,
+    "cacheWrite5m": 2.5,
+    "cacheWrite1h": 4,
+    "source": "public",
+    "sourceUrl": "https://platform.claude.com/docs/en/models/sonnet-5-5/overview",
+    "effectiveFrom": null,
+    "retrievedAt": "2026-12-25",
+    "note": "Claude API list price. Foundry/Marketplace billing, regional inference and fast mode may differ; confirm against Azure Cost Management."
+  },
+  {
+    "baseModels": ["gpt-6.3-astra", "gpt-6.3-astra-1"],
+    "currency": "USD",
+    "unit": "per_1m_tokens",
+    "input": 8,
+    "output": 40,
+    "cacheRead": 0.4,
+    "cacheWrite30m": 10,
+    "cacheWrite12h": 20,
+    "source": "public",
+    "sourceUrl": "https://azure.microsoft.com/en-us/pricing/details/azure-openai/",
+    "effectiveFrom": null,
+    "retrievedAt": "2026-12-25",
+    "note": "Azure GPT-6.3 Astra Global short-context list price. Long-context and Data Zone rates are higher and are not distinguished."
+  }
+]

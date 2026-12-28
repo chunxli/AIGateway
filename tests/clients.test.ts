@@ -1,0 +1,144 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { loadConfig, type Config } from '../src/config.ts';
+import { clientConfigs } from '../src/clients.ts';
+import { syncCli, syncVscode, type ClientTarget } from '../src/client-sync.ts';
+import { createGateway, devAuthenticator } from '../src/gateway.ts';
+import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
+import { ModelOverrides } from '../src/model-overrides.ts';
+
+const closers: (() => Promise<unknown>)[] = [];
+afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); });
+
+async function config(): Promise<Config> {
+  const c = await loadConfig();
+  c.models.forEach(m => { m.limits = { input: 1000, output: 100 }; m.capabilities.tools = true; });
+  return c;
+}
+const foreignVscode = { name: 'Other', vendor: 'customendpoint', apiKey: '${input:other}', models: [{ id: 'mock-claude', url: 'http://elsewhere/v1/messages' }] };
+const foreignCli = { name: 'other', type: 'anthropic', baseUrl: 'http://elsewhere', apiKey: 'plain-key-kept-as-is' };
+
+describe('client sync rules', () => {
+  it('adds, updates, keeps and removes only Gateway-owned VS Code models', async () => {
+    const c = await config();
+    const g = clientConfigs(c);
+    const ids = c.models.map(m => m.id);
+    const fresh = syncVscode([foreignVscode], g, ids);
+    expect(fresh.changes).toMatchObject({ add: ['mock-claude', 'mock-gpt'], otherProviders: ['Other'] });
+    expect(fresh.next[0]).toEqual(foreignVscode);
+    const existing = [foreignVscode, { name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:myOwnKeyName}', extra: 1,
+      models: [{ ...g.vscode[0]!.models[0], maxInputTokens: 5, userNote: 'kept' }, { id: 'retired', url: 'x' }] }];
+    const r = syncVscode(existing, g, ids);
+    expect(r.changes).toMatchObject({ add: ['mock-gpt'], update: ['mock-claude'], remove: ['retired'], unchanged: [] });
+    const provider = r.next[1] as { apiKey: string; extra: number; models: { id: string; maxInputTokens: number; userNote?: string }[] };
+    expect(provider).toMatchObject({ apiKey: '${input:myOwnKeyName}', extra: 1 });
+    expect(provider.models.map(m => [m.id, m.maxInputTokens, m.userNote])).toEqual([['mock-claude', 1000, 'kept'], ['mock-gpt', 1000, undefined]]);
+    expect(syncVscode(r.next, g, ids).changes).toMatchObject({ add: [], update: [], remove: [], unchanged: ['mock-claude', 'mock-gpt'] });
+    // A model the Gateway still serves but cannot describe (unknown limits) is left as the user configured it.
+    c.models[1]!.limits = { input: null, output: null };
+    const partial = syncVscode(r.next, clientConfigs(c), ids);
+    expect(partial.changes).toMatchObject({ keptUnknownLimits: ['mock-gpt'], remove: [] });
+    expect(() => syncVscode([{ name: 'AI Gateway' }, { name: 'AI Gateway' }], g, ids)).toThrow('More than one');
+    expect(() => syncVscode({}, g, ids)).toThrow('array');
+  });
+
+  it('only touches ai-gateway-* providers and their models in a CLI providers.json', async () => {
+    const c = await config();
+    const g = clientConfigs(c);
+    const ids = c.models.map(m => m.id);
+    const existing = { providers: [foreignCli, { name: 'ai-gateway-messages', type: 'anthropic', baseUrl: 'http://old', headers: { 'x-user': '1' } }],
+      models: [{ id: 'm1', provider: 'other' }, { id: 'retired', provider: 'ai-gateway-messages' }], extraKey: true };
+    const r = syncCli(existing, g, ids);
+    expect(r.changes).toMatchObject({ add: ['mock-claude', 'mock-gpt'], remove: ['retired'], otherProviders: ['other'] });
+    expect(r.next.extraKey).toBe(true);
+    const providers = r.next.providers as Record<string, unknown>[];
+    expect(providers[0]).toEqual(foreignCli);
+    expect(providers[1]).toMatchObject({ name: 'ai-gateway-messages', baseUrl: g.cli.providers[0]!.baseUrl, headers: { 'x-user': '1' }, apiKeyCommand: expect.stringContaining('credential.js') });
+    expect(providers.map(p => p.name)).toEqual(['other', 'ai-gateway-messages', 'ai-gateway-responses']);
+    expect((r.next.models as { id: string; provider: string }[]).map(m => `${m.provider}/${m.id}`)).toEqual(['other/m1', 'ai-gateway-messages/mock-claude', 'ai-gateway-responses/mock-gpt']);
+    expect(JSON.stringify(r.next)).not.toMatch(/bearerToken|"apiKey":"(?!plain-key)/);
+    expect(syncCli(r.next, g, ids).changes).toMatchObject({ add: [], update: [], remove: [] });
+  });
+});
+
+describe('Portal client setup', () => {
+  async function setup(raw = false) {
+    const directory = await mkdtemp(join(tmpdir(), 'aigw-clients-'));
+    closers.push(() => rm(directory, { recursive: true, force: true }));
+    const c = raw ? await loadConfig() : await config();
+    const overrides = await ModelOverrides.load(c, join(directory, 'model-settings.json'));
+    const targets: ClientTarget[] = [
+      { kind: 'vscode', label: 'VS Code', path: join(directory, 'Code', 'chatLanguageModels.json'), settingsPath: join(directory, 'Code', 'settings.json') },
+      { kind: 'cli', label: 'GitHub Copilot CLI', path: join(directory, '.copilot', 'providers.json') },
+    ];
+    const db = await openDatabase();
+    closers.push(() => db.close());
+    await migrate(db);
+    const app = createGateway({ config: c, ledger: new SqlLedger(db), clientTargets: () => targets, overrides, authenticator: devAuthenticator('t') });
+    closers.push(() => app.close());
+    const portal = (method: 'GET' | 'POST', url: string, payload?: object) => app.inject({ method, url, payload, headers: { authorization: 'Bearer t', host: `127.0.0.1:${c.port}`, ...(method === 'POST' ? { origin: `http://127.0.0.1:${c.port}` } : {}) } });
+    return { directory, targets, portal, config: c };
+  }
+
+  it('previews, refuses stale or unconfirmed writes, backs up, and preserves other providers', async () => {
+    const { directory, targets, portal } = await setup();
+    const plans = (await portal('GET', '/portal/api/clients')).json().clients;
+    expect(plans.map((p: { kind: string; exists: boolean; status: string }) => [p.kind, p.exists, p.status])).toEqual([['vscode', false, 'ok'], ['cli', false, 'ok']]);
+    expect((await portal('POST', '/portal/api/clients/apply', { kind: 'cli', hash: plans[1].hash })).statusCode).toBe(400);
+    const created = (await portal('POST', '/portal/api/clients/apply', { kind: 'cli', hash: plans[1].hash, confirm: true })).json();
+    expect(created).toMatchObject({ backup: null, plan: { exists: true, upToDate: true } });
+    const vscodeFile = targets[0]!.path;
+    await mkdir(join(directory, 'Code'), { recursive: true });
+    await writeFile(vscodeFile, JSON.stringify([foreignVscode]));
+    await writeFile(targets[0]!.settingsPath!, '{\n  // jsonc\n  "chat.agentHost.byokModels.enabled": true,\n}');
+    const plan = (await portal('GET', '/portal/api/clients')).json().clients[0];
+    expect(plan).toMatchObject({ exists: true, upToDate: false, byokSetting: true, changes: { add: ['mock-claude', 'mock-gpt'], otherProviders: ['Other'] } });
+    await writeFile(vscodeFile, JSON.stringify([foreignVscode, { name: 'Late edit', models: [] }]));
+    expect((await portal('POST', '/portal/api/clients/apply', { kind: 'vscode', hash: plan.hash, confirm: true })).json().error.type).toBe('client_file_changed');
+    const fresh = (await portal('GET', '/portal/api/clients')).json().clients[0];
+    const applied = (await portal('POST', '/portal/api/clients/apply', { kind: 'vscode', hash: fresh.hash, confirm: true })).json();
+    expect(applied.plan.upToDate).toBe(true);
+    const written = JSON.parse(await readFile(vscodeFile, 'utf8'));
+    expect(written.map((p: { name: string }) => p.name)).toEqual(['Other', 'Late edit', 'AI Gateway']);
+    expect(JSON.parse(await readFile(applied.backup, 'utf8'))).toEqual([foreignVscode, { name: 'Late edit', models: [] }]);
+    expect(JSON.stringify(written)).not.toContain('"t"');
+    expect((await readdir(join(directory, 'Code'))).filter(n => n.includes('.tmp'))).toEqual([]);
+  });
+
+  it('refuses JSONC client files instead of rewriting them', async () => {
+    const { directory, targets, portal } = await setup();
+    await mkdir(join(directory, 'Code'), { recursive: true });
+    await writeFile(targets[0]!.path, '[\n  // my comment\n]');
+    const plan = (await portal('GET', '/portal/api/clients')).json().clients[0];
+    expect(plan).toMatchObject({ status: 'invalid', error: expect.stringContaining('严格 JSON') });
+    expect((await portal('POST', '/portal/api/clients/apply', { kind: 'vscode', hash: plan.hash, confirm: true })).statusCode).toBe(400);
+    expect(await readFile(targets[0]!.path, 'utf8')).toBe('[\n  // my comment\n]');
+    expect((await portal('POST', '/portal/api/clients/apply', { kind: 'other', hash: 'x', confirm: true })).statusCode).toBe(404);
+  });
+
+  it('uses operator-confirmed model settings for client entries, persists them, and can reset to the config values', async () => {
+    const { directory, targets, portal, config: c } = await setup(true);
+    await mkdir(join(directory, 'Code'), { recursive: true });
+    await writeFile(targets[0]!.path, JSON.stringify([{ name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:k}', models: [{ id: 'mock-claude', maxInputTokens: 900, maxOutputTokens: 90, toolCalling: true, vision: true, thinking: true }] }]));
+    const before = (await portal('GET', '/portal/api/clients')).json().clients[0];
+    const original = c.models.find(m => m.id === 'mock-claude')!;
+    const originalValues = { limits: { ...original.limits }, capabilities: { ...original.capabilities } };
+    expect(before.existing['mock-claude']).toEqual({ input: 900, output: 90, tools: true, vision: true, reasoning: true });
+    expect((await portal('POST', '/portal/api/models/mock-claude/client-settings', { limits: { input: -1, output: 1 }, capabilities: { tools: true, vision: null, reasoning: null } })).statusCode).toBe(400);
+    expect((await portal('POST', '/portal/api/models/nope/client-settings', { reset: true })).statusCode).toBe(404);
+    const saved = (await portal('POST', '/portal/api/models/mock-claude/client-settings', { limits: { input: 900, output: 90 }, capabilities: { tools: true, vision: true, reasoning: true } })).json().model;
+    expect(saved).toMatchObject({ limits: { input: 900, output: 90 }, overridden: true });
+    const status = (await portal('GET', '/portal/api/status')).json();
+    expect(status.models.find((m: { id: string }) => m.id === 'mock-claude')).toMatchObject({ limits: { input: 900, output: 90 }, capabilities: { vision: true }, overridden: true });
+    const after = (await portal('GET', '/portal/api/clients')).json().clients[0];
+    expect(after.changes.update).toEqual(['mock-claude']);
+    const reloaded = await loadConfig();
+    await ModelOverrides.load(reloaded, join(directory, 'model-settings.json'));
+    expect(reloaded.models.find(m => m.id === 'mock-claude')!.limits).toEqual({ input: 900, output: 90 });
+    await portal('POST', '/portal/api/models/mock-claude/client-settings', { reset: true });
+    expect({ limits: original.limits, capabilities: original.capabilities }).toEqual(originalValues);
+    expect((await portal('GET', '/portal/api/status')).json().models.find((m: { id: string }) => m.id === 'mock-claude').overridden).toBe(false);
+  });
+});
