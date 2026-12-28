@@ -13,7 +13,7 @@ import type { AzureConnections } from './connections.ts';
 import type { ModelRegistry } from './model-registry.ts';
 import type { CostMonitor } from './costs.ts';
 import { clientConfigs } from './clients.ts';
-import { applyClient, defaultClientTargets, planClient, type ClientTarget } from './client-sync.ts';
+import { applyClient, defaultClientTargets, enableByokSetting, planClient, type ClientTarget } from './client-sync.ts';
 import type { ModelOverrides } from './model-overrides.ts';
 import type { ModelCatalogStore } from './model-docs.ts';
 import { CaptureStore } from './capture.ts';
@@ -217,6 +217,13 @@ export function createGateway(options: GatewayOptions) {
     const body = object(request.body);
     if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to the client configuration file.');
     return await applyClient(target(body.kind), config, body.hash);
+  });
+  app.post('/portal/api/clients/byok', async request => {
+    const body = object(request.body);
+    if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to VS Code settings.');
+    const t = target(body.kind);
+    const { backup } = await enableByokSetting(t);
+    return { plan: await planClient(t, config), backup };
   });
   app.get('/portal/api/capture', async () => await capture.state());
   app.post('/portal/api/capture/settings', async request => {

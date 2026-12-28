@@ -125,6 +125,43 @@ async function byokSetting(target: ClientTarget): Promise<boolean | null> {
   return m ? m[1] === 'true' : false;
 }
 
+const BYOK_KEY = '"chat.agentHost.byokModels.enabled"';
+/**
+ * Turns on chat.agentHost.byokModels.enabled in the VS Code user settings, on explicit confirmation.
+ * settings.json is JSONC (comments, trailing commas), so it is edited as text: an existing value is
+ * flipped in place, otherwise the key is inserted right after the opening brace. Nothing else changes;
+ * the original file is backed up first.
+ */
+export async function enableByokSetting(target: ClientTarget): Promise<{ backup: string | null }> {
+  if (!target.settingsPath) throw new GatewayError(400, 'client_kind_invalid', 'This client has no VS Code settings file.');
+  const text = await readText(target.settingsPath);
+  let next: string;
+  if (text === null || !text.trim()) next = `{\n  ${BYOK_KEY}: true\n}\n`;
+  else {
+    const existing = /("chat\.agentHost\.byokModels\.enabled"\s*:\s*)(true|false)/.exec(text);
+    if (existing?.[2] === 'true') return { backup: null };
+    if (existing) next = text.slice(0, existing.index) + existing[1] + 'true' + text.slice(existing.index + existing[0].length);
+    else {
+      // The top-level object must open after nothing but whitespace and comments.
+      const open = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*\{/.exec(text);
+      if (!open) throw new GatewayError(400, 'client_file_invalid', 'settings.json does not start with a JSON object; add the setting manually.');
+      const at = open[0].length;
+      const empty = /^\s*\}/.test(text.slice(at));
+      const indent = /\n([ \t]+)"/.exec(text.slice(at))?.[1] ?? '  ';
+      next = text.slice(0, at) + `\n${indent}${BYOK_KEY}: true${empty ? '' : ','}` + text.slice(at);
+    }
+  }
+  let backup: string | null = null;
+  try {
+    await mkdir(dirname(target.settingsPath), { recursive: true });
+    if (text !== null) { backup = `${target.settingsPath}.ai-gateway.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`; await copyFile(target.settingsPath, backup); }
+    const temp = `${target.settingsPath}.ai-gateway.tmp`;
+    await writeFile(temp, next);
+    await rename(temp, target.settingsPath);
+  } catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write VS Code settings; the original file was not changed.'); }
+  return { backup };
+}
+
 export async function planClient(target: ClientTarget, config: Config): Promise<ClientPlan> {
   const generated = clientConfigs(config);
   const ids = config.models.map(m => m.id);

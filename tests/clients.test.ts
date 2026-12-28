@@ -109,6 +109,28 @@ describe('Portal client setup', () => {
     expect((await readdir(join(directory, 'Code'))).filter(n => n.includes('.tmp'))).toEqual([]);
   });
 
+  it('enables the VS Code BYOK setting on confirmation, keeping JSONC content and other settings', async () => {
+    const { directory, targets, portal } = await setup();
+    const settings = targets[0]!.settingsPath!;
+    await mkdir(join(directory, 'Code'), { recursive: true });
+    expect((await portal('POST', '/portal/api/clients/byok', { kind: 'vscode' })).statusCode).toBe(400);
+    const original = '// top comment\n{\n    // keep me\n    "editor.fontSize": 14,\n}\n';
+    await writeFile(settings, original);
+    expect((await portal('GET', '/portal/api/clients')).json().clients[0].byokSetting).toBe(false);
+    const r = (await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true })).json();
+    expect(r.plan.byokSetting).toBe(true);
+    expect(await readFile(settings, 'utf8')).toBe('// top comment\n{\n    "chat.agentHost.byokModels.enabled": true,\n    // keep me\n    "editor.fontSize": 14,\n}\n');
+    expect(await readFile(r.backup, 'utf8')).toBe(original);
+    await writeFile(settings, '{ "chat.agentHost.byokModels.enabled": false, "a": 1 }');
+    await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true });
+    expect(await readFile(settings, 'utf8')).toBe('{ "chat.agentHost.byokModels.enabled": true, "a": 1 }');
+    expect((await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true })).json().backup).toBeNull();
+    await writeFile(settings, '{}');
+    await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true });
+    expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ 'chat.agentHost.byokModels.enabled': true });
+    expect((await portal('POST', '/portal/api/clients/byok', { kind: 'cli', confirm: true })).statusCode).toBe(400);
+  });
+
   it('refuses JSONC client files instead of rewriting them', async () => {
     const { directory, targets, portal } = await setup();
     await mkdir(join(directory, 'Code'), { recursive: true });

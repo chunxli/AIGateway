@@ -18,8 +18,10 @@ credential from the clipboard. `Authorization: "Bearer ${apiKey}"` overrides
 the protocol's inferred auth header. Do not paste a literal credential in JSON.
 
 Copilot harness requires `chat.agentHost.byokModels.enabled`; policy may also
-restrict BYOK. Changes to this setting or existing provider registrations require
-your confirmation. Remote hosts cannot reach your local loopback gateway.
+restrict BYOK. The Portal's 客户端接入 page detects it and offers **一键开启**: after your
+confirmation it adds or flips only this key in the user `settings.json` (comments and
+other settings are kept, a backup is written first); then run **Developer: Reload
+Window**. Changes to existing provider registrations also require your confirmation. Remote hosts cannot reach your local loopback gateway.
 
 Set `statefulResponses:false` for stateless deployments, so full tool history is
 sent rather than `previous_response_id`. Stateful deployments require affinity

@@ -85,7 +85,7 @@ function Ids({ label, ids, tone }: { label: string; ids: string[]; tone?: string
   return <div className="change-row"><span className="change-label">{label}</span><span>{ids.map(id => <span key={id} className={`pill tiny ${tone ?? ''}`}>{id}</span>)}</span></div>;
 }
 
-function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied: (p: Plan, backup: string | null) => void }) {
+function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied: (p: Plan, backup: string | null, note?: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const c = plan.changes;
@@ -95,6 +95,13 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
     if (!window.confirm(`更新 ${plan.label} 配置？\n\n${plan.path}\n\n${summary || '写入 Gateway 条目'}\n\n只修改 ${vscode ? '“AI Gateway” 提供方' : 'ai-gateway-* 提供方及其模型'}，其他提供方与设置保持不变；写入前会在同目录创建带时间戳的备份。`)) return;
     setBusy(true);
     try { const r = await post<{ plan: Plan; backup: string | null }>('/portal/api/clients/apply', ctx.token, { kind: plan.kind, hash: plan.hash, confirm: true }); onApplied(r.plan, r.backup); }
+    catch (e) { ctx.setError(describeError(e)); }
+    finally { setBusy(false); }
+  }
+  async function enableByok() {
+    if (!window.confirm(`在 ${plan.label} 用户设置中开启 chat.agentHost.byokModels.enabled？\n\n只添加或修改这一项，其他设置与注释保持不变；写入前会在同目录创建带时间戳的备份。写入后需在 VS Code 中运行 “Developer: Reload Window”。`)) return;
+    setBusy(true);
+    try { const r = await post<{ plan: Plan; backup: string | null }>('/portal/api/clients/byok', ctx.token, { kind: plan.kind, confirm: true }); onApplied(r.plan, r.backup, `已在 ${plan.label} 设置中开启 chat.agentHost.byokModels.enabled${r.backup ? `，原文件备份为 ${r.backup}` : ''}。请在 VS Code 中运行 “Developer: Reload Window”。`); }
     catch (e) { ctx.setError(describeError(e)); }
     finally { setBusy(false); }
   }
@@ -113,7 +120,8 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
         <Ids label="其他提供方（不动）" ids={c.otherProviders} />
       </div>
       {!!c.omitted.length && <p className="muted small">Gateway 中以下模型的上下文/输出上限或工具能力未知，未生成客户端条目：{c.omitted.map(w => w.split(':')[0]).join('、')}。可在资源盘点或配置中补全后再同步。</p>}
-      {vscode && plan.byokSetting === false && <p className="warning">VS Code 设置中未开启 <code>chat.agentHost.byokModels.enabled</code>；在 Copilot CLI agent 会话中使用自定义模型需要开启（Gateway 不修改 settings.json）。</p>}
+      {vscode && plan.byokSetting === false && <div className="warning"><p>VS Code 设置中未开启 <code>chat.agentHost.byokModels.enabled</code>；在 Copilot CLI agent 会话中使用自定义模型需要开启。</p>
+        <button className="button" disabled={busy} onClick={() => void enableByok()}>{busy ? '写入中…' : '一键开启'}</button></div>}
       <div className="actions">
         <button className="primary" disabled={busy || nothing} onClick={() => void apply()}><Icon name="check" size={15} />{busy ? '写入中…' : nothing ? '已是最新' : plan.exists ? '一键更新' : '一键配置'}</button>
         <button className="button ghost" onClick={() => setShowPreview(!showPreview)}>{showPreview ? '隐藏' : '预览写入内容'}</button>
@@ -143,7 +151,7 @@ export function Clients({ ctx }: { ctx: Ctx }) {
     <div className="notice"><strong>一键接入：</strong>把 Gateway 当前的模型写入 VS Code Copilot Chat 与 GitHub Copilot CLI 的自定义模型配置。只修改 Gateway 自己的条目（VS Code 的 “AI Gateway” 提供方、CLI 的 ai-gateway-messages / ai-gateway-responses），其他提供方、模型与设置原样保留；每次写入前在同目录备份。密钥不会写入任何文件：VS Code 通过安全输入保存，CLI 每次请求时通过命令读取。Gateway 中已删除的模型会从客户端移除；上限未知的模型不生成条目，也不会删掉你手动配置的同名条目。</div>
     {notice && <div className="banner"><Icon name="check" size={16} /><div>{notice}</div></div>}
     <ModelSettings ctx={ctx} sources={(plans ?? []).filter(p => p.existing && Object.keys(p.existing).length).map(p => ({ label: p.label, existing: p.existing! }))} onSaved={() => void load()} />
-    <div className="client-grid">{(plans ?? []).map(p => <ClientCard key={p.kind} ctx={ctx} plan={p} onApplied={(next, backup) => { setPlans(ps => (ps ?? []).map(x => x.kind === next.kind ? next : x)); setNotice(`${next.label} 已更新${backup ? `，原文件备份为 ${backup}` : '（新建文件）'}。${next.kind === 'cli' ? '重启 Copilot CLI 后生效。' : 'VS Code 会自动加载。'}`); }} />)}</div>
+    <div className="client-grid">{(plans ?? []).map(p => <ClientCard key={p.kind} ctx={ctx} plan={p} onApplied={(next, backup, note) => { setPlans(ps => (ps ?? []).map(x => x.kind === next.kind ? next : x)); setNotice(note ?? `${next.label} 已更新${backup ? `，原文件备份为 ${backup}` : '（新建文件）'}。${next.kind === 'cli' ? '重启 Copilot CLI 后生效。' : 'VS Code 会自动加载。'}`); }} />)}</div>
     {!plans && <div className="card panel empty">检查中…</div>}
   </>;
 }
