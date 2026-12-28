@@ -31,12 +31,12 @@ describe('client sync rules', () => {
     const fresh = syncVscode([foreignVscode], g, ids);
     expect(fresh.changes).toMatchObject({ add: ['mock-claude', 'mock-gpt'], otherProviders: ['Other'] });
     expect(fresh.next[0]).toEqual(foreignVscode);
-    const existing = [foreignVscode, { name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:myOwnKeyName}', extra: 1,
+    const existing = [foreignVscode, { name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.mine}', extra: 1,
       models: [{ ...g.vscode[0]!.models[0], maxInputTokens: 5, userNote: 'kept' }, { id: 'retired', url: 'x' }] }];
     const r = syncVscode(existing, g, ids);
     expect(r.changes).toMatchObject({ add: ['mock-gpt'], update: ['mock-claude'], remove: ['retired'], unchanged: [] });
     const provider = r.next[1] as { apiKey: string; extra: number; models: { id: string; maxInputTokens: number; userNote?: string }[] };
-    expect(provider).toMatchObject({ apiKey: '${input:myOwnKeyName}', extra: 1 });
+    expect(provider).toMatchObject({ apiKey: '${input:chat.lm.secret.mine}', extra: 1 });
     expect(provider.models.map(m => [m.id, m.maxInputTokens, m.userNote])).toEqual([['mock-claude', 1000, 'kept'], ['mock-gpt', 1000, undefined]]);
     expect(syncVscode(r.next, g, ids).changes).toMatchObject({ add: [], update: [], remove: [], unchanged: ['mock-claude', 'mock-gpt'] });
     // A model the Gateway still serves but cannot describe (unknown limits) is left as the user configured it.
@@ -110,7 +110,7 @@ describe('Portal client setup', () => {
     expect((await readdir(join(directory, 'Code'))).filter(n => n.includes('.tmp'))).toEqual([]);
   });
 
-  it('writes an inference-only client key to VS Code that cannot open the Portal', async () => {
+  it('never writes a key into the VS Code file, keeps its secret reference, and scopes the client key to /v1', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aigw-clientkey-'));
     closers.push(() => rm(directory, { recursive: true, force: true }));
     const c = await config();
@@ -122,20 +122,30 @@ describe('Portal client setup', () => {
     const app = createGateway({ config: c, ledger: new SqlLedger(db), clientTargets: () => targets, overrides: await ModelOverrides.load(c, join(directory, 'm.json')), authenticator: devAuthenticator('t'), clientKey: key });
     closers.push(() => app.close());
     const host = `127.0.0.1:${c.port}`;
-    await writeFile(targets[0]!.path, JSON.stringify([{ name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:aiGatewayLocalKey}', models: [] }]));
     const portal = { authorization: 'Bearer t', host, origin: `http://${host}` };
-    const plan = (await app.inject({ method: 'GET', url: '/portal/api/clients', headers: portal })).json().clients[0];
-    expect(plan.changes.credential).toBe(true);
-    expect(JSON.stringify(plan)).not.toContain(key);
-    await app.inject({ method: 'POST', url: '/portal/api/clients/apply', headers: portal, payload: { kind: 'vscode', hash: plan.hash, confirm: true } });
+    const plan = async () => (await app.inject({ method: 'GET', url: '/portal/api/clients', headers: portal })).json().clients[0];
+    const apply = async () => app.inject({ method: 'POST', url: '/portal/api/clients/apply', headers: portal, payload: { kind: 'vscode', hash: (await plan()).hash, confirm: true } });
+    // A literal key written by an older version resolves to no key in VS Code; it is replaced by the
+    // placeholder, and legacy Authorization request headers are dropped.
+    await writeFile(targets[0]!.path, JSON.stringify([{ name: 'AI Gateway', vendor: 'customendpoint', apiKey: key, models: [{ id: 'mock-claude', url: 'x', requestHeaders: { Authorization: 'Bearer ${apiKey}' } }] }]));
+    expect((await plan()).changes).toMatchObject({ credential: true, update: ['mock-claude'] });
+    await apply();
     const written = JSON.parse(await readFile(targets[0]!.path, 'utf8'));
-    expect(written[0].apiKey).toBe(key);
-    const after = (await app.inject({ method: 'GET', url: '/portal/api/clients', headers: portal })).json().clients[0];
-    expect(after).toMatchObject({ upToDate: true, changes: { credential: false } });
+    expect(written[0].apiKey).toBe('${input:aiGatewayLocalKey}');
+    expect(JSON.stringify(written)).not.toContain('requestHeaders');
+    expect(await plan()).toMatchObject({ upToDate: true, changes: { credential: true } });
+    // After the key is stored through VS Code's own editor, its secret reference is kept.
+    written[0].apiKey = '${input:chat.lm.secret.-1a2b}';
+    await writeFile(targets[0]!.path, JSON.stringify(written));
+    expect(await plan()).toMatchObject({ upToDate: true, changes: { credential: false } });
+    expect((await app.inject({ method: 'GET', url: '/portal/api/clients/vscode-key', headers: portal })).json()).toEqual({ key });
     const asClient = { authorization: `Bearer ${key}`, host };
     expect((await app.inject({ method: 'GET', url: '/v1/models', headers: asClient })).statusCode).toBe(200);
+    // A native x-api-key is enough even next to an unsubstituted Authorization placeholder.
+    expect((await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: 'Bearer ${apiKey}', 'x-api-key': key, host } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: '/v1/messages', headers: asClient, payload: { model: 'mock-claude', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] } })).statusCode).not.toBe(401);
     expect((await app.inject({ method: 'GET', url: '/portal/api/status', headers: { ...asClient, origin: `http://${host}` } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/portal/api/clients/vscode-key', headers: { ...asClient, origin: `http://${host}` } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/admin/requests', headers: asClient })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: 'Bearer aigw-client-wrong', host } })).statusCode).toBe(401);
   });

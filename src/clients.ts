@@ -18,7 +18,6 @@ export function clientConfigs(config: Config) {
         toolCalling: true, vision: m.capabilities.vision === true, thinking: m.capabilities.reasoning === true,
         maxInputTokens: m.limits.input, maxOutputTokens: m.limits.output,
         statefulResponses: m.stateful,
-        requestHeaders: { Authorization: 'Bearer ${apiKey}' },
       })),
     }],
     cli: {

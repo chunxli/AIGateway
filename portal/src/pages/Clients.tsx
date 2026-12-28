@@ -88,10 +88,11 @@ function Ids({ label, ids, tone }: { label: string; ids: string[]; tone?: string
 function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied: (p: Plan, backup: string | null, note?: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
   const c = plan.changes;
   const vscode = plan.kind !== 'cli';
   async function apply() {
-    const summary = [vscode && c.credential ? '写入本机客户端密钥（仅限模型调用）' : '', c.add.length ? `新增 ${c.add.join('、')}` : '', c.update.length ? `更新 ${c.update.join('、')}` : '', c.remove.length ? `移除 ${c.remove.join('、')}（Gateway 中已不存在）` : ''].filter(Boolean).join('\n');
+    const summary = [c.add.length ? `新增 ${c.add.join('、')}` : '', c.update.length ? `更新 ${c.update.join('、')}` : '', c.remove.length ? `移除 ${c.remove.join('、')}（Gateway 中已不存在）` : ''].filter(Boolean).join('\n');
     if (!window.confirm(`更新 ${plan.label} 配置？\n\n${plan.path}\n\n${summary || '写入 Gateway 条目'}\n\n只修改 ${vscode ? '“AI Gateway” 提供方' : 'ai-gateway-* 提供方及其模型'}，其他提供方与设置保持不变；写入前会在同目录创建带时间戳的备份。`)) return;
     setBusy(true);
     try { const r = await post<{ plan: Plan; backup: string | null }>('/portal/api/clients/apply', ctx.token, { kind: plan.kind, hash: plan.hash, confirm: true }); onApplied(r.plan, r.backup); }
@@ -105,10 +106,17 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
     catch (e) { ctx.setError(describeError(e)); }
     finally { setBusy(false); }
   }
+  async function copyVscodeKey() {
+    try {
+      const { key } = await api<{ key: string }>('/portal/api/clients/vscode-key', ctx.token);
+      await navigator.clipboard.writeText(key);
+      setKeyCopied(true); window.setTimeout(() => setKeyCopied(false), 2000);
+    } catch (e) { ctx.setError(describeError(e)); }
+  }
   const nothing = plan.status === 'ok' && plan.upToDate;
   return <section className="card panel client-card">
     <div className="panel-title"><div><h2>{plan.label}</h2><p className="mono">{plan.path}</p></div>
-      <span className={`pill ${plan.status === 'invalid' ? 'bad' : nothing ? 'ok' : 'warn'}`}>{plan.status === 'invalid' ? '无法自动修改' : nothing ? '已是最新' : plan.exists ? '有更新' : '尚未配置'}</span></div>
+      <span className={`pill ${plan.status === 'invalid' ? 'bad' : nothing && !(vscode && c.credential) ? 'ok' : 'warn'}`}>{plan.status === 'invalid' ? '无法自动修改' : nothing ? (vscode && c.credential ? '需在 VS Code 保存密钥' : '已是最新') : plan.exists ? '有更新' : '尚未配置'}</span></div>
     {plan.error && <p className="warning">{plan.error}</p>}
     {plan.status === 'ok' && <>
       <div className="change-list">
@@ -119,7 +127,9 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
         <Ids label="保留（上限未知）" ids={c.keptUnknownLimits} />
         <Ids label="其他提供方（不动）" ids={c.otherProviders} />
       </div>
-      {vscode && c.credential && <p className="muted small">将写入本机客户端密钥：只能调用本机 Gateway 的模型接口，不能访问 Portal；VS Code 无需再手动输入密钥。</p>}
+      {vscode && c.credential && <div className="warning"><p><strong>还差一步（每台机器仅一次）：在 VS Code 中保存密钥。</strong>VS Code 只从它自己的加密存储读取模型密钥，只有它的界面能写入，Gateway 无法代填。{plan.upToDate ? '' : '请先点下方“一键配置/更新”，再：'}</p>
+        <ol><li>点 <strong>复制 VS Code 密钥</strong>（只能调用本机模型接口，不能打开 Portal）。</li><li>在 VS Code 按 <code>Ctrl+Shift+P</code>，运行 <strong>Chat: Manage Language Models</strong>。</li><li>点 <strong>AI Gateway</strong> 旁的齿轮，在 API Key 处粘贴并回车。</li><li>回到本页点“重新检查”，此提示消失即完成。</li></ol>
+        <button className="button" onClick={() => void copyVscodeKey()}><Icon name="key" size={15} />{keyCopied ? '已复制' : '复制 VS Code 密钥'}</button></div>}
       {!!c.omitted.length && <p className="muted small">Gateway 中以下模型的上下文/输出上限或工具能力未知，未生成客户端条目：{c.omitted.map(w => w.split(':')[0]).join('、')}。可在资源盘点或配置中补全后再同步。</p>}
       {vscode && plan.byokSetting === false && <div className="warning"><p>VS Code 设置中未开启 <code>chat.agentHost.byokModels.enabled</code>；在 Copilot CLI agent 会话中使用自定义模型需要开启。</p>
         <button className="button" disabled={busy} onClick={() => void enableByok()}>{busy ? '写入中…' : '一键开启'}</button></div>}
@@ -130,7 +140,7 @@ function ClientCard({ ctx, plan, onApplied }: { ctx: Ctx; plan: Plan; onApplied:
       {showPreview && <pre className="code-block">{JSON.stringify(plan.preview, null, 2)}</pre>}
     </>}
     <details className="more"><summary>写入后</summary>{vscode
-      ? <p>VS Code 会自动读取该文件。无需手动输入密钥：一键配置会写入本机的客户端密钥（由本机 Gateway 密钥派生，只能调用本机 <code>/v1</code> 模型接口，不能访问 Portal 或管理接口）。每台机器的密钥不同；若 VS Code 设置同步了该文件，在每台机器上各点一次一键更新即可。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。</p>
+      ? <p>VS Code 会自动读取该文件。密钥不写入文件：首次在 VS Code 的 Language Models 编辑器中粘贴“VS Code 密钥”后，VS Code 将其存入自己的加密存储，并在文件中只保留引用；之后一键更新会保留该引用。VS Code 密钥由本机 Gateway 密钥派生，只能调用本机 <code>/v1</code> 模型接口，不能访问 Portal。每台机器的密钥不同。在 Chat 的模型选择器中选择 AI Gateway 下的模型即可。</p>
       : <p>重启 Copilot CLI 生效。密钥通过 <code>apiKeyCommand</code> 在每次请求时从本机安全存储读取，不写入文件。使用：<code>copilot --model ai-gateway-messages/&lt;模型&gt;</code> 或 <code>ai-gateway-responses/&lt;模型&gt;</code>，或在会话中用 <code>/model</code> 选择。</p>}</details>
   </section>;
 }

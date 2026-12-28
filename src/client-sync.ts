@@ -10,7 +10,7 @@ import { GatewayError } from './providers.ts';
 
 export type ClientKind = 'vscode' | 'vscode-insiders' | 'cli';
 export interface ClientTarget { kind: ClientKind; label: string; path: string; settingsPath?: string }
-export interface ClientChanges { add: string[]; update: string[]; remove: string[]; unchanged: string[]; keptUnknownLimits: string[]; otherProviders: string[]; omitted: string[]; /** The provider's key changes (VS Code). */ credential: boolean }
+export interface ClientChanges { add: string[]; update: string[]; remove: string[]; unchanged: string[]; keptUnknownLimits: string[]; otherProviders: string[]; omitted: string[]; /** VS Code: no key is stored for the provider yet; the user must paste it once in VS Code. */ credential: boolean }
 export interface ClientPlan {
   kind: ClientKind; label: string; path: string; exists: boolean; status: 'ok' | 'invalid'; error: string | null;
   hash: string; upToDate: boolean; changes: ClientChanges; preview: unknown; byokSetting: boolean | null;
@@ -22,8 +22,7 @@ const VSCODE_PROVIDER = 'AI Gateway';
 const CLI_PROVIDERS = ['ai-gateway-messages', 'ai-gateway-responses'];
 const sha = (text: string | null) => text === null ? 'missing' : createHash('sha256').update(text).digest('hex');
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const emptyChanges = (): ClientChanges => ({ add: [], update: [], remove: [], unchanged: [], keptUnknownLimits: [], otherProviders: [], omitted: [], credential: false });
-const KEY_PLACEHOLDER = '<本机客户端密钥（仅限模型调用）>';
+const emptyChanges = (): ClientChanges => ({ add: [], update: [], remove: [], unchanged: [], keptUnknownLimits: [], otherProviders: [], omitted: [], credential: false });
 
 /** Fixed client files only: the Portal can never choose an arbitrary path to write. */
 export function defaultClientTargets(): ClientTarget[] {
@@ -41,7 +40,8 @@ export function defaultClientTargets(): ClientTarget[] {
  * A model is removed only when the Gateway no longer has it; models the Gateway cannot describe
  * (unknown limits) are left as the user configured them.
  */
-export function syncVscode(existing: unknown, generated: Generated, gatewayIds: string[], apiKey?: string): { next: unknown[]; changes: ClientChanges } {
+const isSecretReference = (v: unknown) => typeof v === 'string' && /^\$\{input:chat\.lm\.secret\.[^}]+\}$/.test(v);
+export function syncVscode(existing: unknown, generated: Generated, gatewayIds: string[]): { next: unknown[]; changes: ClientChanges } {
   if (existing !== null && !Array.isArray(existing)) throw new GatewayError(400, 'client_file_invalid', 'chatLanguageModels.json must be a JSON array.');
   const list = (existing ?? []) as unknown[];
   const changes = emptyChanges();
@@ -50,11 +50,28 @@ export function syncVscode(existing: unknown, generated: Generated, gatewayIds: 
   if (ours.length > 1) throw new GatewayError(409, 'client_file_ambiguous', `More than one "${VSCODE_PROVIDER}" provider exists; merge them by hand first.`);
   changes.otherProviders = list.filter(p => object(p).name !== VSCODE_PROVIDER).map(p => String(object(p).name ?? '(unnamed)'));
   const current = ours[0] ? object(ours[0]) : null;
-  const models = syncModels(Array.isArray(current?.models) ? current.models : [], want.models, m => String(object(m).id), gatewayIds, changes);
-  // With a client key the provider works without VS Code prompting for a secret (the Copilot harness
-  // never prompts for ${input:...}); without one, an existing secret reference is kept.
-  const key = apiKey ?? (current?.apiKey === undefined ? want.apiKey : current.apiKey);
-  if (current?.apiKey !== key) changes.credential = true;
+  // Older versions added requestHeaders { Authorization: 'Bearer ${apiKey}' }. VS Code sends the key in
+  // the protocol's own header anyway, and request headers keep the Copilot harness from calling the
+  // endpoint directly, so they are removed.
+  const legacy = (m: unknown) => {
+    const o = object(m);
+    if (!same(o.requestHeaders, { Authorization: 'Bearer ${apiKey}' })) return m;
+    const rest = { ...o };
+    delete rest.requestHeaders;
+    return rest;
+  };
+  const currentModels = Array.isArray(current?.models) ? current.models : [];
+  const models = syncModels(currentModels.map(legacy), want.models, m => String(object(m).id), gatewayIds, changes);
+  for (const m of currentModels) {
+    const id = String(object(m).id);
+    if (legacy(m) !== m && changes.unchanged.includes(id)) { changes.unchanged = changes.unchanged.filter(x => x !== id); changes.update.push(id); }
+  }
+  // VS Code reads a provider key only from its own encrypted secret storage, through a
+  // ${input:chat.lm.secret.<id>} reference that its Language Models editor writes; a literal value or
+  // any other input name resolves to no key. Such a reference is kept; anything else (including a
+  // literal key written by an older version) becomes the placeholder until the user stores the key.
+  const key = isSecretReference(current?.apiKey) ? current!.apiKey : want.apiKey;
+  changes.credential = !isSecretReference(key);
   const provider = current ? { ...current, models, apiKey: key } : { ...want, models, apiKey: key };
   const next = current ? list.map(p => p === ours[0] ? provider : p) : [...list, provider];
   return { next, changes };
@@ -167,9 +184,7 @@ export async function enableByokSetting(target: ClientTarget): Promise<{ backup:
   return { backup };
 }
 
-const redact = (provider: unknown, apiKey?: string) => provider && apiKey && object(provider).apiKey === apiKey ? { ...object(provider), apiKey: KEY_PLACEHOLDER } : provider;
-
-export async function planClient(target: ClientTarget, config: Config, apiKey?: string): Promise<ClientPlan> {
+export async function planClient(target: ClientTarget, config: Config): Promise<ClientPlan> {
   const generated = clientConfigs(config);
   const ids = config.models.map(m => m.id);
   const text = await readText(target.path);
@@ -180,11 +195,11 @@ export async function planClient(target: ClientTarget, config: Config, apiKey?: 
     catch { return { ...base, status: 'invalid', error: '文件不是严格 JSON（可能含注释或尾随逗号），无法在保留原内容的前提下自动修改，请手动合并。', upToDate: false, changes: emptyChanges(), preview: null }; }
   }
   try {
-    const { next, changes } = target.kind === 'cli' ? syncCli(parsed, generated, ids) : syncVscode(parsed, generated, ids, apiKey);
+    const { next, changes } = target.kind === 'cli' ? syncCli(parsed, generated, ids) : syncVscode(parsed, generated, ids);
     changes.omitted = generated.warnings;
     const preview = target.kind === 'cli'
       ? { providers: (next as { providers: unknown[] }).providers.filter(p => CLI_PROVIDERS.includes(String(object(p).name))), models: (next as { models: unknown[] }).models.filter(m => CLI_PROVIDERS.includes(String(object(m).provider))) }
-      : redact((next as unknown[]).find(p => object(p).name === VSCODE_PROVIDER), apiKey);
+      : (next as unknown[]).find(p => object(p).name === VSCODE_PROVIDER);
     const upToDate = text !== null && !changes.add.length && !changes.update.length && !changes.remove.length && same(JSON.parse(text), next);
     return { ...base, status: 'ok', error: null, upToDate, changes, preview };
   } catch (e) {
@@ -193,15 +208,15 @@ export async function planClient(target: ClientTarget, config: Config, apiKey?: 
 }
 
 /** Writes the planned file after a timestamped backup. Refuses when the file changed since the preview. */
-export async function applyClient(target: ClientTarget, config: Config, expectedHash: unknown, apiKey?: string): Promise<{ plan: ClientPlan; backup: string | null }> {
-  const plan = await planClient(target, config, apiKey);
+export async function applyClient(target: ClientTarget, config: Config, expectedHash: unknown): Promise<{ plan: ClientPlan; backup: string | null }> {
+  const plan = await planClient(target, config);
   if (plan.status !== 'ok') throw new GatewayError(400, 'client_file_invalid', plan.error ?? 'The client file cannot be updated automatically.');
   if (typeof expectedHash !== 'string' || expectedHash !== plan.hash) throw new GatewayError(409, 'client_file_changed', 'The file changed since the preview. Review the new preview and confirm again.');
   const text = await readText(target.path);
   const parsed = text?.trim() ? JSON.parse(text) : null;
   const generated = clientConfigs(config);
   const ids = config.models.map(m => m.id);
-  const next = target.kind === 'cli' ? syncCli(parsed, generated, ids).next : syncVscode(parsed, generated, ids, apiKey).next;
+  const next = target.kind === 'cli' ? syncCli(parsed, generated, ids).next : syncVscode(parsed, generated, ids).next;
   let backup: string | null = null;
   try {
     await mkdir(dirname(target.path), { recursive: true });
@@ -210,5 +225,5 @@ export async function applyClient(target: ClientTarget, config: Config, expected
     await writeFile(temp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
     await rename(temp, target.path);
   } catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write the client configuration; the original file was not changed.'); }
-  return { plan: await planClient(target, config, apiKey), backup };
+  return { plan: await planClient(target, config), backup };
 }

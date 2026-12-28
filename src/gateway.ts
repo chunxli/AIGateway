@@ -33,13 +33,22 @@ export interface Authenticator { authenticate(headers: Record<string, unknown>, 
 export function devAuthenticator(secret: string): Authenticator {
   const client = clientKey(secret);
   return { async authenticate(headers, options) {
-    const header = typeof headers.authorization === 'string' ? headers.authorization : undefined;
-    const candidate = header?.startsWith('Bearer ') ? header.slice(7) : typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : '';
-    if (options?.allowClientKey && validSecret(candidate, client)) return 'dev-local';
-    if (!validSecret(candidate, secret)) throw new GatewayError(401, 'unauthorized', candidate
-      ? 'Local Gateway credential required: the key sent does not match this machine\'s Gateway key (each machine has its own). Open the Portal (客户端接入) and click 一键更新 to configure this machine\'s key.'
-      : 'Local Gateway credential required: no key was sent. Open the Portal (客户端接入) and click 一键更新 to configure this machine\'s key.');
-    return 'dev-local';
+    // Clients differ in where they put the key (Authorization: Bearer, x-api-key, api-key), and some
+    // send several, for example a native x-api-key next to a configured Authorization header whose
+    // ${apiKey} placeholder was not substituted. Any one valid key is enough.
+    const header = typeof headers.authorization === 'string' ? headers.authorization : '';
+    const candidates = [header.startsWith('Bearer ') ? header.slice(7).trim() : '', headers['x-api-key'], headers['api-key']]
+      .filter((v): v is string => typeof v === 'string' && v.length > 0);
+    if (candidates.some(c => validSecret(c, secret))) return 'dev-local';
+    if (options?.allowClientKey && candidates.some(c => validSecret(c, client))) return 'dev-local';
+    const fix = 'VS Code: in the Portal (客户端接入) click 复制 VS Code 密钥, then run Chat: Manage Language Models, click the gear next to AI Gateway and paste it as the API key.';
+    throw new GatewayError(401, 'unauthorized', !candidates.length
+      ? `Local Gateway credential required: no key was sent. ${fix}`
+      : candidates.every(c => c.includes('${'))
+        ? `Local Gateway credential required: the client sent an unsubstituted placeholder instead of a key. ${fix}`
+        : candidates.some(c => c.startsWith('aigw-client-')) && !options?.allowClientKey
+          ? 'The VS Code client key only works for model calls (/v1); use the local Portal key here.'
+          : `Local Gateway credential required: the key sent does not match this machine's Gateway key (each machine has its own; the key changes when the local key is recreated). ${fix}`);
   } };
 }
 export interface GatewayOptions {
@@ -220,18 +229,24 @@ export function createGateway(options: GatewayOptions) {
     const m = await options.overrides.set(param(request), request.body);
     return { model: { id: m.id, limits: m.limits, capabilities: m.capabilities, overridden: options.overrides.has(m.id), catalog: options.overrides.catalogFill(m.id) } };
   });
-  app.get('/portal/api/clients', async () => ({ clients: await Promise.all(clientTargets().map(t => planClient(t, config, options.clientKey))) }));
+  app.get('/portal/api/clients', async () => ({ clients: await Promise.all(clientTargets().map(t => planClient(t, config))) }));
   app.post('/portal/api/clients/apply', async request => {
     const body = object(request.body);
     if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to the client configuration file.');
-    return await applyClient(target(body.kind), config, body.hash, options.clientKey);
+    return await applyClient(target(body.kind), config, body.hash);
+  });
+  // For pasting into VS Code's Language Models editor once: it is the only writer of VS Code's
+  // encrypted secret storage. Inference-only, so it cannot unlock this Portal.
+  app.get('/portal/api/clients/vscode-key', async () => {
+    if (!options.clientKey) throw new GatewayError(404, 'client_key_unavailable', 'No client key in this mode.');
+    return { key: options.clientKey };
   });
   app.post('/portal/api/clients/byok', async request => {
     const body = object(request.body);
     if (body.confirm !== true) throw new GatewayError(400, 'confirmation_required', 'Confirm the change to VS Code settings.');
     const t = target(body.kind);
     const { backup } = await enableByokSetting(t);
-    return { plan: await planClient(t, config, options.clientKey), backup };
+    return { plan: await planClient(t, config), backup };
   });
   app.get('/portal/api/capture', async () => await capture.state());
   app.post('/portal/api/capture/settings', async request => {

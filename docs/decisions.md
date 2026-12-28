@@ -117,7 +117,8 @@
   proxy tarball URLs were classified as remote by npm 12. Direct npmjs TLS failed.
   No certificate verification, package-source controls, or install-script restrictions
   were disabled. An explicit transitive version override retains registry resolution.
-- VS Code gets an inference-only client key written into `chatLanguageModels.json`:
-  the Copilot harness does not prompt for `${input:...}` secrets, so key-less setup
-  failed with 401. The key is an HMAC of the local key, accepted only for `/v1` model
-  endpoints, so the file cannot unlock the Portal (Azure sign-ins, deployments, settings).
+- VS Code keys: VS Code resolves a provider `apiKey` only from its own encrypted secret
+  storage (`${input:chat.lm.secret.<id>}` written by its Language Models editor); literal
+  keys and other input names resolve to nothing, and external programs cannot write that
+  storage. The user pastes an inference-only client key (HMAC of the local key, accepted only
+  for `/v1` model calls) once per machine; one-click updates keep the resulting reference.

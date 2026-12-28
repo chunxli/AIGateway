@@ -13,10 +13,11 @@ Installed client versions and executed acceptance are recorded in [acceptance](a
 Run `Chat: Manage Language Models`, select Custom Endpoint, then edit
 `chatLanguageModels.json` using the `vscode` array from `npm run clients`.
 Messages and Responses models specify full local URLs and per-model `apiType`.
-`apiKey: "${input:aiGatewayLocalKey}"` in the template is a placeholder; the Portal's
-one-click setup replaces it with the inference-only client key (see below).
-`Authorization: "Bearer ${apiKey}"` overrides the protocol's inferred auth header.
-Do not paste the Portal key itself into JSON.
+`apiKey: "${input:aiGatewayLocalKey}"` in the template is a placeholder until the key is
+stored through VS Code's Language Models editor (see below). No request headers are set:
+VS Code sends the key in the protocol's own header (`x-api-key` for Messages,
+`Authorization: Bearer` for Responses), and custom headers would keep the Copilot harness
+from calling the endpoint directly. Never put a key into the JSON file.
 
 Copilot harness requires `chat.agentHost.byokModels.enabled`; policy may also
 restrict BYOK. The Portal's 客户端接入 page detects it and offers **一键开启**: after your
@@ -63,14 +64,15 @@ model. Models whose limits or tool support are unknown get no entry and an exist
 client entry for them is left as is. The write refuses JSONC files, refuses when the
 file changed since the preview, makes a timestamped backup next to the file, and
 writes atomically. Paths are fixed by the Gateway; the Portal cannot choose a path.
-VS Code: the Copilot harness never prompts for `${input:...}` secrets, so the request
-would carry no key. The one-click setup therefore writes an **inference-only client key**
-as the provider's `apiKey`: an HMAC of the local key, accepted only for the `/v1`
-model endpoints (never the Portal or `/admin`), shown redacted in the preview, and
-replaced when the local key changes. It sits in the user-profile `chatLanguageModels.json`
-(user ACL, like the DPAPI-protected local key it is derived from). If VS Code Settings
-Sync syncs that file, click one-click update on each machine. The CLI runs `apiKeyCommand`
-and no credential is written.
+VS Code reads a provider's `apiKey` only from its own encrypted secret storage, through a
+`${input:chat.lm.secret.<id>}` reference that only its Language Models editor writes
+(verified in the VS Code source: a literal value or another input name resolves to no
+key, and the request then carries none). So the key is pasted once per machine: the
+page's **复制 VS Code 密钥** copies an **inference-only client key** (an HMAC of the local
+key, accepted only for the `/v1` model endpoints, never the Portal or `/admin`); paste it
+under **Chat: Manage Language Models** > gear next to **AI Gateway**. VS Code then stores
+it and writes the reference, which later one-click updates keep. The page shows the step
+until the reference exists. The CLI runs `apiKeyCommand`; no credential is written.
 Restart the CLI after an update; VS Code reloads the file itself.
 
 Client entries are generated from each model's limits and capabilities. Those can be
