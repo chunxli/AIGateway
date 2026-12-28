@@ -79,3 +79,10 @@ it('accepts explicit reasoning:none and sanitizes unsupported native parameters'
   expect(error.code).toBe('upstream_unsupported_value_reasoning');
   expect(error.message).not.toContain('private-conversation-token');
 });
+
+it('lets Azure mode start without models but still requires models in mock mode', async () => {
+  const { configSchema } = await import('../src/config.ts');
+  const azure = configSchema.parse({ mode: 'azure', tenantId: '11111111-1111-4111-8111-111111111111', subscriptionId: '22222222-2222-4222-8222-222222222222', models: [] });
+  expect(azure.models).toEqual([]);
+  expect(() => configSchema.parse({ mode: 'mock', models: [] })).toThrow('at least one model');
+});

@@ -5,6 +5,44 @@ OpenAI Responses on Azure Foundry. **Phase 1 local development only**.
 No Azure resources, registrations, roles or remote repositories are created.
 This project does not replace or modify another proxy.
 
+## Quick start (Windows, PowerShell)
+
+Paste into PowerShell on a new machine. The repository is private, so sign in with a
+GitHub account that has access. Replace the two GUIDs with the tenant and subscription
+that hold your Foundry resources.
+
+```powershell
+# Prerequisites (skip any you already have); open a new PowerShell window afterwards
+winget install --id OpenJS.NodeJS.LTS -e     # Node.js 24 or later
+winget install --id GitHub.cli -e
+winget install --id Microsoft.AzureCLI -e    # optional; or use browser login in the Portal
+
+gh auth login
+gh repo clone chunxli/AIGateway "$HOME\AIGateway"
+Set-Location "$HOME\AIGateway"
+az login --tenant <tenant-id>                # optional, see above
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -TenantId <tenant-id> -SubscriptionId <subscription-id>
+```
+
+The installer runs `npm ci` and the build, creates the private, git-ignored
+`config\gateway.local.json` (Azure mode, no models yet), registers the
+start-at-Windows-sign-in task, starts the Gateway, copies the local Portal key to the
+clipboard and opens http://127.0.0.1:4317/portal/. It creates no Azure resources and
+makes no model calls. Then, in the Portal:
+
+1. **资源盘点**: sync, and **加入 Gateway** for each deployment you want to use.
+2. **客户端接入**: confirm each model's limits under **模型参数**, then one click
+   to set up VS Code Copilot Chat and GitHub Copilot CLI.
+
+Options: `-Mock` (try it without Azure or cost), `-Port <n>`, `-NoAutostart`,
+`-NoStart`, `-NoBrowser`. Running the installer again updates dependencies and the
+build and keeps the existing config. To update later: `git pull`, then run the
+installer again (or `npm ci; npm run build`) and restart the Gateway.
+
+Autostart is a per-user Task Scheduler task registered on the machine where the
+installer runs; it is not part of the repository. Each new machine needs the
+installer (or `npm run autostart:install`) once.
+
 ## Start locally (PowerShell, Node 24+)
 
 ```powershell

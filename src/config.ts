@@ -27,8 +27,11 @@ export const configSchema = z.object({
   timeoutMs: z.number().int().positive().default(120000),
   tenantId: z.uuid().optional(),
   subscriptionId: z.uuid().optional(),
-  models: z.array(modelSchema).min(1),
+  // Azure mode may start with no models; they are added from the Portal's resource inventory.
+  models: z.array(modelSchema),
 }).strict().superRefine((c, ctx) => {
+  if (c.mode === 'mock' && !c.models.length)
+    ctx.addIssue({ code: 'custom', message: 'Mock mode needs at least one model' });
   if (new Set(c.models.map(m => m.id)).size !== c.models.length)
     ctx.addIssue({ code: 'custom', message: 'Duplicate platform model ID' });
   if (c.mode === 'azure' && !c.tenantId)

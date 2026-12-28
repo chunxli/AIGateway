@@ -20,11 +20,11 @@ try {
   $port = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).port
   if (-not $port) { $port = 4317 }
   $main = Join-Path $root 'dist\src\main.js'
-  $running = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -match 'dist\\src\\main\.js' })
+  # The configured port is the signal: another copy elsewhere on the machine uses its own port and data.
   $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($running.Count -or $listener) {
-    Write-Log "Already running (PID $((@($running.ProcessId) + @($listener.OwningProcess)) | Select-Object -First 1)); nothing to do."
-    Write-Output 'AI Gateway is already running.'
+  if ($listener) {
+    Write-Log "Port $port already in use by PID $($listener.OwningProcess); nothing to do."
+    Write-Output "AI Gateway (or another program) is already listening on 127.0.0.1:$port."
     return
   }
   if (-not (Test-Path -LiteralPath $main) -or -not (Test-Path -LiteralPath (Join-Path $root 'portal-dist\index.html'))) {

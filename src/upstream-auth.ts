@@ -122,7 +122,7 @@ export class PortalUpstreamAuth {
     void (async () => {
       try {
         const credential = this.factory(this.config);
-        const scope = this.config.models[0]!.scope;
+        const scope = this.config.models[0]?.scope ?? 'https://ai.azure.com/.default';
         await credential.authenticate(scope, { abortSignal: controller.signal });
         controller.signal.throwIfAborted();
         const token = await credential.getToken(scope, { abortSignal: controller.signal });
