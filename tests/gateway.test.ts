@@ -293,11 +293,30 @@ it('enforces persistent real-call counters and locks concurrent gateway processe
       await expect(RealGuard.acquire(directory)).rejects.toThrow();
       const model = (await loadConfig()).models[1]!;
       expect((await Promise.allSettled([1, 2, 3].map(() => guard.reserve(model, { max_output_tokens: 512, reasoning: { effort: 'none' } })))).filter(v => v.status === 'fulfilled')).toHaveLength(2);
-      await expect(guard.reserve(model, { max_output_tokens: 513 })).rejects.toThrow('limit');
+      await expect(guard.reserve(model, { max_output_tokens: 513 })).rejects.toThrow('max_output_tokens=513 exceeds the local output cap of 512');
+      await expect(guard.reserve(model, {})).rejects.toThrow('requires the request to set max_output_tokens');
     } finally { await guard.close(); }
     const reopened = await RealGuard.acquire(directory);
     try { await expect(reopened.reserve((await loadConfig()).models[1]!, { max_output_tokens: 1, reasoning: { effort: 'none' } })).rejects.toThrow('limit'); }
     finally { await reopened.close(); }
+  } finally {
+    if (previous === undefined) delete process.env.ALLOW_REAL_UPSTREAM; else process.env.ALLOW_REAL_UPSTREAM = previous;
+    await rm(directory, { recursive: true });
+  }
+});
+it('accepts requests without an output limit only when no local output cap is configured', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aigateway-nocap-'));
+  const previous = process.env.ALLOW_REAL_UPSTREAM;
+  process.env.ALLOW_REAL_UPSTREAM = '1';
+  try {
+    await writeFile(join(directory, 'real-limits.json'), JSON.stringify({ total: null, opus: null, image: null, reasoning: null, maxOutput: null }));
+    const guard = await RealGuard.acquire(directory);
+    try {
+      const model = (await loadConfig()).models[1]!;
+      await expect(guard.reserve(model, {})).resolves.toBeUndefined();
+      await expect(guard.reserve(model, { max_output_tokens: 128000 })).resolves.toBeUndefined();
+      await expect(guard.reserve(model, { max_output_tokens: 0 })).rejects.toThrow('positive whole number');
+    } finally { await guard.close(); }
   } finally {
     if (previous === undefined) delete process.env.ALLOW_REAL_UPSTREAM; else process.env.ALLOW_REAL_UPSTREAM = previous;
     await rm(directory, { recursive: true });

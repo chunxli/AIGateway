@@ -284,7 +284,7 @@ token does not verify Foundry data-plane RBAC. Login itself makes no model
 inference call.
 
 Default local acceptance caps: 60 attempts total, 3 Opus, 5 image, 5 reasoning,
-and 512 output tokens per request. The Portal's **额度设置** page can change
+and 512 output tokens per request. These test caps reject normal Copilot agent requests, so`nthe installer (Azure mode) writes unlimited limits when `.local/real-limits.json` does not`nexist yet. The Portal's **额度设置** page can change
 these caps while the Gateway is running. Select **不限** to remove a Gateway cap;
 raising a value or selecting unlimited requires an explicit cost-risk confirmation.
 Changes affect future requests only and never reset usage counters. Limits persist

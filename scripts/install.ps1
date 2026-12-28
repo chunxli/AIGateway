@@ -165,6 +165,17 @@ if (Test-Path -LiteralPath $configPath) {
   Write-Host "    Written. This file is private and git-ignored."
 }
 
+$limitsPath = Join-Path $root '.local\real-limits.json'
+$isAzure = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).mode -eq 'azure'
+if ($isAzure -and -not (Test-Path -LiteralPath $limitsPath)) {
+  # The built-in limits are small test caps (60 requests in total, 512 output tokens) that reject normal
+  # Copilot agent requests. For everyday use start without local caps; set caps in Portal > limits.
+  Step 'Setting local request limits to unlimited (change on the Portal limits page)'
+  New-Item -ItemType Directory -Force -Path (Join-Path $root '.local') | Out-Null
+  [IO.File]::WriteAllText($limitsPath, '{"total":null,"opus":null,"image":null,"reasoning":null,"maxOutput":null}', (New-Object Text.UTF8Encoding $false))
+  Write-Host '    Applies at the next Gateway start. Model calls are billed to your Azure subscription.'
+}
+
 if (-not $NoAutostart) {
   Step 'Registering start at Windows sign-in'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\autostart.ps1') install

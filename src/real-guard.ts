@@ -73,14 +73,22 @@ export class RealGuard {
       ? model.capabilities.reasoning !== false && reasoningEffort !== 'none'
       : thinking !== 'disabled' && (body.thinking !== undefined || model.capabilities.reasoning !== false);
     const task = this.queue.then(async () => {
-      if (typeof output !== 'number' || !Number.isSafeInteger(output) || output < 1 || (this.limits.maxOutput !== null && output > this.limits.maxOutput))
-        throw new GatewayError(400, 'acceptance_output_limit', 'Real acceptance requires a positive safe-integer output limit within the configured cap.');
+      const field = model.protocol === 'messages' ? 'max_tokens' : 'max_output_tokens';
+      const cap = this.limits.maxOutput;
+      // Without a configured cap the upstream applies its own default when the client omits the field.
+      if (output === undefined && cap === null) { /* allowed */ }
+      else if (typeof output !== 'number' || !Number.isSafeInteger(output) || output < 1 || (cap !== null && output > cap))
+        throw new GatewayError(400, 'acceptance_output_limit', output === undefined || typeof output !== 'number'
+          ? `The local output cap (${cap} tokens) requires the request to set ${field}. Raise or remove the cap in Portal > 额度设置.`
+          : output > (cap ?? Infinity)
+            ? `Requested ${field}=${output} exceeds the local output cap of ${cap} tokens. Raise or remove the cap in Portal > 额度设置.`
+            : `${field} must be a positive whole number.`);
       const next = { total: this.counts.total + 1, opus: this.counts.opus + Number(opus), image: this.counts.image + Number(image), reasoning: this.counts.reasoning + Number(reasoning) };
       if ((this.limits.total !== null && next.total > this.limits.total) ||
           (this.limits.opus !== null && next.opus > this.limits.opus) ||
           (this.limits.image !== null && next.image > this.limits.image) ||
           (this.limits.reasoning !== null && next.reasoning > this.limits.reasoning))
-        throw new GatewayError(429, 'acceptance_budget_exhausted', 'Authorized acceptance request limit reached');
+        throw new GatewayError(429, 'acceptance_budget_exhausted', 'Local request count limit reached. Raise or remove it in Portal > 额度设置.');
       await writeFile(join(this.directory, 'real-counts.json'), JSON.stringify(next), { mode: 0o600 });
       this.counts = next;
     });
