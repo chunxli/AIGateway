@@ -29,8 +29,13 @@ try {
   }
   if (-not (Test-Path -LiteralPath $main) -or -not (Test-Path -LiteralPath (Join-Path $root 'portal-dist\index.html'))) {
     Write-Log 'Build output missing; running npm run build.'
+    # Windows PowerShell 5.1 turns redirected native stderr (npm or Vite warnings) into error records,
+    # which 'Stop' would throw on even when the build succeeds; the exit code is the real signal.
+    $ErrorActionPreference = 'Continue'
     & npm.cmd run build *> (Join-Path $local 'autostart-build.log')
-    if ($LASTEXITCODE -ne 0) { throw 'npm run build failed; see .local\autostart-build.log' }
+    $buildExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($buildExit -ne 0) { throw 'npm run build failed; see .local\autostart-build.log' }
   }
   # Locks written by older versions have no PID and cannot be reclaimed automatically. No Gateway is
   # running at this point, so an empty lock is stale. Locks with a PID are reclaimed by the Gateway.

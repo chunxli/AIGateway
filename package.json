@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "node src/main.ts",
-    "build": "tsc && node -e \"const fs=require('fs');for(const f of fs.readdirSync('src/db').filter(f=>f.endsWith('.sql')))fs.copyFileSync('src/db/'+f,'dist/src/db/'+f)\" && vite build",
+    "build": "tsc -p tsconfig.build.json && tsc -p portal/tsconfig.json --noEmit && node scripts/copy-sql.mjs && vite build",
     "typecheck": "tsc --noEmit && tsc -p portal/tsconfig.json --noEmit",
     "lint": "eslint src tests portal/src",
     "test": "vitest run",
@@ -48,10 +48,14 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "eslint": "^9.39.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",
     "vite": "^7.3.0",
     "vitest": "^3.2.4"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "allowScripts": {
+    "esbuild": false
+  }
 }

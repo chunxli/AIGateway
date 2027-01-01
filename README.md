@@ -111,6 +111,9 @@ objects, incompatible protocol/state) fail explicitly.
 Models separate platform ID, base model, version, deployment, and resource.
 Messages history and signatures are not rewritten. No automatic upstream retries.
 Streams use bounded incremental observation and raw-byte forwarding with backpressure.
+`timeoutMs` (default 120 s) is an idle timeout: it limits the wait for response headers and for
+each next chunk, so long streams that keep producing output are not cut off. `maxDurationMs`
+(default 30 min) caps one attempt in total.
 
 The Portal overview has a default-on **Claude thinking 兼容** switch with
 per-model overrides. For eligible Claude Messages deployments (model config
@@ -354,10 +357,14 @@ npm run migrate
 npm run dev
 ```
 
-Migrations 1-3 are additive and repeatable, and run at every startup. Attempts have independent IDs and
-idempotent inserts. Unknown usage is null, not zero. Bodies, reasoning and tokens
-are never stored. Ledger writes are asynchronous, bounded, and failures are
-reported without blocking stateless inference; failed writes are **not durable**.
+Migrations run at startup; each one runs once, in its own transaction, and is recorded in
+`schema_migrations`. Attempts have independent IDs and idempotent inserts. Unknown usage is null,
+not zero. The request ledger stores metadata only: no bodies, reasoning or tokens. Separately,
+**request capture** (on by default, kept 7 days and at most 2 GB) stores full request and response
+bodies, with credential headers redacted, for the Portal's request details; turn it off or clear it
+on the **请求记录** page. Ledger writes are asynchronous and bounded; a failed write is kept in a
+local spool file and replayed with its original time, so it is lost only if the spool cannot be
+written either.
 Do not represent the MVP as a complete billing system.
 
 `docker build -t ai-gateway:local .` builds the local image. It intentionally

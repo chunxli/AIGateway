@@ -159,8 +159,25 @@ if (Test-Path -LiteralPath $existingConfig) {
   $lockPids = @(Get-ChildItem -LiteralPath (Join-Path $root '.local') -Filter '*.lock' -ErrorAction SilentlyContinue | ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) } | Where-Object { $_ } | ForEach-Object { $_.Trim() })
   if ($listener -and ($lockPids -contains [string]$listener.OwningProcess)) {
     Step "Stopping the running Gateway (PID $($listener.OwningProcess)) to update it"
-    Stop-Process -Id $listener.OwningProcess
-    Wait-Process -Id $listener.OwningProcess -Timeout 15 -ErrorAction SilentlyContinue
+    # Ask it to stop first so queued ledger writes are flushed and locks released; older versions
+    # without the endpoint, or a Gateway that does not stop in time, are terminated.
+    $stopped = $false
+    $credentialJs = Join-Path $root 'dist\src\credential.js'
+    if (Test-Path -LiteralPath $credentialJs) {
+      try {
+        $key = (& node $credentialJs | Out-String).Trim()
+        if ($key) {
+          Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$runPort/admin/shutdown" -Headers @{ Authorization = "Bearer $key" } -TimeoutSec 5 | Out-Null
+          Wait-Process -Id $listener.OwningProcess -Timeout 15 -ErrorAction SilentlyContinue
+          $stopped = -not (Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue)
+        }
+      } catch { $stopped = $false }
+      finally { $key = $null }
+    }
+    if (-not $stopped) {
+      Stop-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+      Wait-Process -Id $listener.OwningProcess -Timeout 15 -ErrorAction SilentlyContinue
+    }
     $wasRunning = $true
   }
 }
