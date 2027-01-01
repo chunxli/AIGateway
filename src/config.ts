@@ -8,6 +8,8 @@ export const modelSchema = z.object({
   baseModel: z.string().min(1),
   version: z.string().nullable(),
   protocol: z.enum(['messages', 'responses']),
+  // Provider adapter id (src/adapters). Checked against the registered adapters at startup.
+  provider: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).default('foundry'),
   resource: z.string().min(1),
   deployment: z.string().min(1),
   endpoint: z.url(),

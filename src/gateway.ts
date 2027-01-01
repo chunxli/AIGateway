@@ -17,6 +17,7 @@ import { applyClient, defaultClientTargets, enableByokSetting, planClient, type 
 import type { ModelOverrides } from './model-overrides.ts';
 import type { ModelCatalogStore } from './model-docs.ts';
 import { CaptureStore, type CaptureHandle } from './capture.ts';
+import { AdapterRegistry, foundryAdapter, type Protocol, type ProviderAdapter } from './adapters/index.ts';
 import { reconcile } from './reconcile.ts';
 import { month as costMonth } from './costs.ts';
 import { GatewayError, planThinking, prepare, safeUpstreamError, type ThinkingPlan } from './providers.ts';
@@ -84,6 +85,8 @@ export interface GatewayOptions {
   clientKey?: string;
   /** Graceful stop requested by the installer (full local key only), so queued ledger writes are kept. */
   onShutdown?: () => void;
+  /** Extra provider adapters; Foundry is built in. Every configured model must have one. */
+  adapters?: ProviderAdapter[];
 }
 export function createGateway(options: GatewayOptions) {
   if (process.env.NODE_ENV === 'production') throw new Error('Phase 1 dev authentication must not run in production');
@@ -107,6 +110,14 @@ export function createGateway(options: GatewayOptions) {
   const auth = options.authorization ?? ((model: Model, signal: AbortSignal) => usesConnection(model)
     ? connections ? connections.authorize({ ...model, connection: model.connection ?? 'default' }, signal) : Promise.reject(new GatewayError(401, 'connection_login_required', 'This model uses an Azure connection that is not configured.'))
     : identity.authorize(model, signal));
+  const adapters = new AdapterRegistry([
+    foundryAdapter({
+      authorize: auth,
+      rejected: (model, authorization) => { if (usesConnection(model)) connections?.rejected({ ...model, connection: model.connection ?? 'default' }); else identity.upstreamRejected(authorization); },
+    }),
+    ...(options.adapters ?? []),
+  ]);
+  adapters.check(config.models);
   const prices = options.prices ?? [];
   const capture = options.capture ?? new CaptureStore();
   // Estimates are derived when read, so price corrections apply to history without rewriting the ledger.
@@ -414,28 +425,23 @@ export function createGateway(options: GatewayOptions) {
   }
 
   /** Sends the one upstream attempt (never retried) and records its identifying headers. */
-  async function callUpstream(run: Run, request: FastifyRequest, reply: FastifyReply): Promise<{ upstream: Response; authorization: string | undefined }> {
+  async function callUpstream(run: Run, request: FastifyRequest, reply: FastifyReply): Promise<Response> {
     const { model, body, recovery, signal } = run;
+    const adapter = adapters.get(model);
     // Credentials can fail without consuming a paid upstream attempt.
-    const authorization = await auth(model, signal);
+    const target = await adapter.target(model, { protocol: run.protocol, stream: body.stream === true, clientHeaders: request.headers, ...(recovery.beta ? { beta: recovery.beta } : {}), signal });
     const payload = JSON.stringify(body);
     await options.guard?.reserve(model, body, payload);
-    const headers: Record<string, string> = { 'content-type': 'application/json', accept: body.stream ? 'text/event-stream' : 'application/json' };
-    if (authorization) headers.authorization = authorization;
-    if (run.protocol === 'messages') {
-      headers['anthropic-version'] = typeof request.headers['anthropic-version'] === 'string' ? request.headers['anthropic-version'] : '2023-06-01';
-      if (recovery.beta) headers['anthropic-beta'] = recovery.beta;
-    }
-    run.cap?.upstream(model.endpoint, headers, payload);
-    const upstream = await fetch(model.endpoint, { method: 'POST', headers, body: payload, signal, redirect: 'error' });
+    run.cap?.upstream(target.url, target.headers, payload);
+    const upstream = await fetch(target.url, { method: 'POST', headers: target.headers, body: payload, signal, redirect: 'error' });
     run.cap?.response(upstream.status, upstream.headers, upstream.ok && body.stream === true);
     run.httpStatus = upstream.status;
     run.upstreamRequestId = safeId(upstream.headers.get('request-id') ?? upstream.headers.get('x-request-id'));
     run.upstreamHeaders = { servedModel: safeLabel(upstream.headers.get('x-ms-served-model')), region: safeLabel(upstream.headers.get('x-ms-region')), processedTier: safeLabel(upstream.headers.get('azureai-processed-tier')), rateLimit: rateLimit(upstream.headers) };
     reply.header('x-gateway-request-id', run.requestId).header('x-gateway-attempt-id', run.attemptId);
     if (run.upstreamRequestId) reply.header('x-upstream-request-id', run.upstreamRequestId);
-    if (upstream.status === 401) { if (usesConnection(model)) connections?.rejected({ ...model, connection: model.connection ?? 'default' }); else identity.upstreamRejected(authorization); }
-    return { upstream, authorization };
+    if (upstream.status === 401) adapter.rejected?.(model, target);
+    return upstream;
   }
 
   /** Upstream error: a sanitized error with the upstream status; the raw body goes only to the capture. */
@@ -602,7 +608,7 @@ export function createGateway(options: GatewayOptions) {
         reply.raw.on('close', disconnect);
         request.raw.on('aborted', disconnect);
         try {
-          const { upstream } = await callUpstream(run, request, reply);
+          const upstream = await callUpstream(run, request, reply);
           if (!upstream.ok) return await forwardError(run, upstream, reply);
           if (run.body.stream !== true) return await forwardJson(run, upstream, reply);
           await forwardStream(run, upstream, reply);
@@ -644,7 +650,6 @@ function rateLimit(h: Headers): RateLimit | null {
   return Object.values(r).some(v => v !== null) ? r : null;
 }
 function safeLabel(value: string | null): string | null { return value && /^[A-Za-z0-9_.: -]{1,100}$/.test(value) ? value : null; }
-type Protocol = 'messages' | 'responses';
 /** Mutable state of one inference attempt, shared by the steps of the handler. */
 interface Run {
   protocol: Protocol; caller: string; model: Model; input: unknown; recovery: ThinkingPlan; body: ThinkingPlan['body'];
