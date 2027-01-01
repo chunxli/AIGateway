@@ -166,4 +166,57 @@ describe('online Gateway', () => {
       expect((await ask(call)).statusCode).toBe(200);
     });
   });
+
+  describe('online Portal', () => {
+    const admin = { 'x-ms-client-principal': principal(['Gateway.Admin']), 'x-ms-client-principal-idp': 'aad' };
+    const two = [
+      { kind: 'app' as const, appId: 'chat-app', issuer: 'https://auth.chat.example', jwksUri: 'https://auth.chat.example/jwks', audience: 'aigw', maxTokenLifetimeSeconds: 900, algorithms: ['ES256' as const], limits: { userDailyTokens: 1000 } },
+      { kind: 'app' as const, appId: 'notes-app', label: 'Notes', issuer: 'https://auth.notes.example', jwksUri: 'https://auth.notes.example/jwks', audience: 'aigw', maxTokenLifetimeSeconds: 900, algorithms: ['ES256' as const], limits: {}, allowedModels: ['mock-gpt'] },
+    ];
+
+    it('reports an online, read-only status for administrators', async () => {
+      const { call } = await setup();
+      const s = (await call('GET', '/portal/api/status', admin)).json();
+      expect(s).toMatchObject({ online: true, auth: 'entra', database: 'postgresql', quota: null, features: { online: true } });
+      expect(s.upstreamIdentity).toBeUndefined();
+      expect(s.models).toHaveLength(2);
+    });
+
+    it('shows administrators every caller, filterable by app, while a caller only sees itself', async () => {
+      const { call } = await setup({ issuers: two });
+      const notesToken = (() => {
+        const now = Math.floor(Date.now() / 1000);
+        const h = b64({ alg: 'ES256', kid: 'k1', typ: 'JWT' });
+        const p = b64({ iss: 'https://auth.notes.example', aud: 'aigw', sub: 'n-1', iat: now, exp: now + 600 });
+        return `${h}.${p}.${sign('sha256', Buffer.from(`${h}.${p}`), { key: key.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+      })();
+      expect((await call('POST', '/v1/responses', { authorization: `Bearer ${appToken()}` }, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(200);
+      expect((await call('POST', '/v1/responses', { authorization: `Bearer ${notesToken}` }, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(200);
+      await new Promise(r => setTimeout(r, 80));
+      const all = (await call('GET', '/portal/api/requests', admin)).json();
+      expect(all.total).toBe(2);
+      expect(all.data.map((r: { caller: string }) => r.caller).sort()).toEqual(['chat-app:user-1', 'notes-app:n-1']);
+      const notes = (await call('GET', '/portal/api/requests?app=notes-app', admin)).json();
+      expect(notes.data.map((r: { caller: string }) => r.caller)).toEqual(['notes-app:n-1']);
+      expect((await call('GET', '/portal/api/requests?app=Bad%20App', admin)).statusCode).toBe(400);
+      const csv = await call('GET', '/portal/api/requests.csv?app=chat-app', admin);
+      expect(csv.statusCode).toBe(200);
+      expect(csv.body).not.toContain('notes-app');
+      // The apps view: configuration plus today's usage.
+      const apps = (await call('GET', '/portal/api/apps', admin)).json().apps;
+      expect(apps.map((a: { appId: string }) => a.appId)).toEqual(['chat-app', 'notes-app']);
+      expect(apps[1]).toMatchObject({ label: 'Notes', allowedModels: ['mock-gpt'], kind: 'app' });
+      expect(apps[0].limits).toEqual({ userDailyTokens: 1000 });
+      expect(apps[0].today.requests).toBe(1);
+      // App callers cannot open Portal APIs.
+      expect((await call('GET', '/portal/api/apps', { authorization: `Bearer ${appToken()}` })).statusCode).toBe(401);
+    });
+
+    it('reserves the "admin" app ID for Portal administrators', () => {
+      expect(() => onlineConfigSchema.parse({
+        publicOrigin: ORIGIN, identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' }, databaseUrl: 'postgresql://role@h/db',
+        issuers: [{ kind: 'app', appId: 'admin', issuer: 'https://x', jwksUri: 'https://x/j', audience: 'aigw' }], models: [],
+      })).toThrow('reserved');
+    });
+  });
 });

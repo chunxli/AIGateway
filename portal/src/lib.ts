@@ -4,6 +4,8 @@ import type { CostEstimate, StreamStats, Usage } from './metrics';
 export type ThinkingRecord = { clientMode: string | null; policy: 'gateway_drop_block' | 'client' | 'none'; recoveryEnabled: boolean; droppedThinking: number | null; transformations: Record<string, number> | null };
 export type RateLimit = { limitRequests: number | null; remainingRequests: number | null; limitTokens: number | null; remainingTokens: number | null; resetRequests: string | null; resetTokens: string | null };
 export type Attempt = {
+  /** Online administrators' lists include the caller ("<appId>:<subject>"). */
+  caller?: string;
   attempt_id: string; request_id?: string; created_at: string; model_id: string; deployment: string; status: string; http_status: number | null; duration_ms: number;
   ttfb_ms: number | null; first_content_ms: number | null; completeness: string; usage: Usage; error_code: string | null; purpose?: string; thinking?: ThinkingRecord | null;
   last_content_ms?: number | null; stream_stats?: StreamStats | null; estimate?: CostEstimate;
@@ -16,11 +18,11 @@ export type QuotaLimits = Record<'total' | 'opus' | 'image' | 'reasoning' | 'max
 export type Quota = { used: Record<'total' | 'opus' | 'image' | 'reasoning', number>; limits: QuotaLimits };
 export type UpstreamIdentity = { state: 'unavailable' | 'cli' | 'pending' | 'connected' | 'failed' | 'disconnected'; source: 'azure-cli' | 'portal' | 'none'; message?: string };
 /** Features are reported by newer backends; an older running Gateway omits them and the Portal degrades. */
-export type Features = { paging?: boolean; rateLimit?: boolean; maintenance?: boolean; inventory?: boolean; benchmark?: boolean; connections?: boolean; discover?: boolean; modelCatalog?: boolean; capture?: boolean; clientSetup?: boolean; reconcile?: boolean; defaultConnectionSwitch?: boolean; quickAdd?: boolean; costs?: boolean };
+export type Features = { online?: boolean; paging?: boolean; rateLimit?: boolean; maintenance?: boolean; inventory?: boolean; benchmark?: boolean; connections?: boolean; discover?: boolean; modelCatalog?: boolean; capture?: boolean; clientSetup?: boolean; reconcile?: boolean; defaultConnectionSwitch?: boolean; quickAdd?: boolean; costs?: boolean };
 export type CatalogFill = { fields: string[]; sourceUrl: string; retrievedAt: string; inputDerived: boolean; matched: string };
 export type CatalogMatch = { limits: { input: number | null; output: number | null }; capabilities: { tools: boolean | null; vision: boolean | null; reasoning: boolean | null }; inputDerived: boolean; sourceUrl: string; retrievedAt: string; note: string | null; matched: string };
 export type CostAlert = { connectionId: string; label: string; month: string; total: number; threshold: number; currency: string | null };
-export type Status = { mode: 'azure' | 'mock'; database: string; quota: Quota | null; models: Model[]; upstreamIdentity?: UpstreamIdentity; defaultConnectionAuth?: 'azure-cli' | 'browser'; compatibility?: Compatibility; prices?: Price[]; features?: Features; spooled?: number; costAlerts?: CostAlert[]; signInRequired?: SignInRequired[]; connectionsCount?: number | null };
+export type Status = { mode: 'azure' | 'mock'; online?: boolean; auth?: 'entra'; database: string; quota: Quota | null; models: Model[]; upstreamIdentity?: UpstreamIdentity; defaultConnectionAuth?: 'azure-cli' | 'browser'; compatibility?: Compatibility; prices?: Price[]; features?: Features; spooled?: number; costAlerts?: CostAlert[]; signInRequired?: SignInRequired[]; connectionsCount?: number | null };
 export type SignInRequired = { connectionId: string; label: string; state: string; models: string[] };
 
 export const sourceLabel = { public: '公开价', manual: '人工配置', contract: '合同价' } as const;
@@ -44,8 +46,14 @@ export function supports(value: boolean | null) { return value === null ? '未�
 export function bytes(n: number) { return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`; }
 export function describeError(e: unknown) { return e instanceof Error ? e.message : '请求失败'; }
 
+/**
+ * Online, the platform's sign-in cookie authenticates the Portal; this placeholder stands in for the
+ * pasted local key and sends no Authorization header.
+ */
+export const SESSION = 'platform-session';
+export const authHeaders = (token: string): Record<string, string> => token === SESSION ? {} : { authorization: `Bearer ${token}` };
 export async function api<T>(url: string, token: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, ...(init?.body ? { 'content-type': 'application/json' } : {}), ...init?.headers }, cache: 'no-store' });
+  const res = await fetch(url, { ...init, headers: { ...authHeaders(token), ...(init?.body ? { 'content-type': 'application/json' } : {}), ...init?.headers }, cache: 'no-store', credentials: 'same-origin' });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw new Error(data?.error?.message ?? `请求失败 (${res.status})`);

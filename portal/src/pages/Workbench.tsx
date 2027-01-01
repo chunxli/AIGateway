@@ -3,7 +3,7 @@ import { thinkingRestrictions, type ThinkingMode } from '../thinking';
 import { SseDataReader } from '../sse';
 import { limitsIncrease, quotaKeys } from '../quota';
 import { Icon } from '../ui';
-import { describeError, fmt, post, supports, type Ctx, type Quota, type QuotaLimits } from '../lib';
+import { authHeaders, describeError, fmt, post, supports, type Ctx, type Quota, type QuotaLimits } from '../lib';
 
 export function Models({ ctx }: { ctx: Ctx }) {
   return <>
@@ -90,7 +90,7 @@ export function Playground({ ctx }: { ctx: Ctx }) {
       const body = chosen.protocol === 'messages'
         ? { model, max_tokens: outputLimit, stream: true, thinking: { type: reasoning === 'low' ? 'adaptive' : 'disabled' }, ...(reasoning === 'low' ? { output_config: { effort: 'low' } } : {}), messages: [{ role: 'user', content: prompt }] }
         : { model, max_output_tokens: outputLimit, stream: true, store: false, reasoning: { effort: reasoning }, input: prompt };
-      const res = await fetch(`/portal/api/${chosen.protocol}`, { method: 'POST', signal: controller.signal, headers: { authorization: `Bearer ${ctx.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(`/portal/api/${chosen.protocol}`, { method: 'POST', signal: controller.signal, headers: { ...authHeaders(ctx.token), 'content-type': 'application/json' }, body: JSON.stringify(body) });
       if (!res.ok) { const data = await res.json().catch(() => null); throw new Error(data?.error?.message ?? `上游错误 (${res.status})`); }
       if (!res.body) throw new Error('响应没有流内容');
       const reader = res.body.getReader(), decoder = new TextDecoder();

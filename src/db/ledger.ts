@@ -29,7 +29,11 @@ export interface ThinkingRecord {
   transformations: Record<string, number> | null;
 }
 const migrations = ['001-initial.sql', '002-thinking.sql', '003-performance-billing.sql', '004-inventory-benchmark.sql', '005-request-captures.sql', '006-online.sql'];
-export interface ListOptions { limit?: number; offset?: number; since?: Date; model?: string; status?: 'ok' | 'error'; purpose?: Attempt['purpose'] }
+export interface ListOptions {
+  limit?: number; offset?: number; since?: Date; model?: string; status?: 'ok' | 'error'; purpose?: Attempt['purpose'];
+  /** Online administrators: records of every caller, optionally one app's ("<appId>:" callers). */
+  allCallers?: boolean; app?: string;
+}
 export const MAX_LIST = 10000;
 export interface Ledger {
   record(attempt: Attempt): Promise<void>;
@@ -126,7 +130,7 @@ export class SqlLedger implements Ledger {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 100), 1), MAX_LIST);
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
     const [where, params] = filters(caller, options);
-    return (await this.db.query(`SELECT a.* FROM attempts a JOIN requests r USING(request_id) WHERE ${where}
+    return (await this.db.query(`SELECT a.*, r.caller FROM attempts a JOIN requests r USING(request_id) WHERE ${where}
       ORDER BY a.created_at DESC, a.attempt_id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset])).rows;
   }
   async count(caller: string, options: ListOptions = {}): Promise<number> {
@@ -156,8 +160,15 @@ export class SqlLedger implements Ledger {
 }
 // Parameterised filters shared by list and count; values never interpolate into SQL text.
 function filters(caller: string, o: ListOptions): [string, unknown[]] {
-  const params: unknown[] = [caller];
-  const where = ['r.caller=$1'];
+  const params: unknown[] = [];
+  const where: string[] = [];
+  if (!o.allCallers) { params.push(caller); where.push(`r.caller = $${params.length}`); }
+  // App IDs are [a-z0-9-], so the LIKE pattern needs no escaping; the caller index serves the prefix.
+  if (o.app !== undefined) {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(o.app)) throw new Error('Invalid app filter');
+    params.push(`${o.app}:%`); where.push(`r.caller LIKE $${params.length}`);
+  }
+  if (!where.length) where.push('TRUE');
   if (o.since) { params.push(o.since.toISOString()); where.push(`a.created_at >= $${params.length}::timestamptz`); }
   if (o.model) { params.push(o.model); where.push(`a.model_id = $${params.length}`); }
   if (o.status === 'ok') where.push("a.status = 'success'");

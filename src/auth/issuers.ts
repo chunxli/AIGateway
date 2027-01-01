@@ -4,7 +4,8 @@ import type { Authenticator } from '../gateway.ts';
 import { JwksCache } from './jwks.ts';
 import { peek, verifyJwt, type JwtClaims } from './jwt.ts';
 
-const appIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
+// "admin" is reserved for Portal administrators' ledger caller (admin:<object id>).
+const appIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/).refine(id => id !== 'admin', 'appId "admin" is reserved');
 /** Per-app limits; enforced by the usage policy. Omitted means no limit of that kind. */
 export const limitsSchema = z.object({
   requestsPerMinute: z.number().int().positive().optional(),

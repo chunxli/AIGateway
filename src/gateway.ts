@@ -100,6 +100,8 @@ export interface GatewayOptions {
   ready?: () => Promise<boolean>;
   /** Online per-app admission (allowed models, rate limits, budgets) and usage accounting. */
   policy?: UsagePolicy;
+  /** Online: trusted issuers with their limits and today's usage, for the Portal's read-only view. */
+  onlineApps?: () => Promise<unknown[]>;
 }
 export function createGateway(options: GatewayOptions) {
   const online = options.network?.kind === 'online' ? options.network : undefined;
@@ -229,7 +231,7 @@ export function createGateway(options: GatewayOptions) {
       catch { throw new GatewayError(503, 'portal_not_built', 'Portal assets are unavailable. Run npm run build.'); }
     });
   }
-  app.get('/portal/api/status', async () => ({
+  const localStatus = () => ({
     mode: config.mode, database: options.databaseKind ?? (process.env.DATABASE_URL ? 'postgresql' : 'ephemeral'),
     upstreamIdentity: identity.status(),
     defaultConnectionAuth: connections?.all().find(c => c.id === 'default')?.auth,
@@ -243,7 +245,12 @@ export function createGateway(options: GatewayOptions) {
       .filter(c => c.models.length),
     spooled: spool?.pending ?? 0,
     models: config.models.map(m => ({ id: m.id, protocol: m.protocol, baseModel: m.baseModel, version: m.version, deployment: m.deployment, resource: m.resource, capabilities: m.capabilities,     limits: m.limits, stateful: m.stateful, connection: m.connection ?? 'default', source: options.registry?.isAdded(m.id) ? 'portal' : 'config', overridden: !!options.overrides?.has(m.id), catalog: options.overrides?.catalogFill(m.id) ?? null, thinkingBinding: supportsThinkingBinding(m), thinkingRecovery: supportsThinkingBinding(m) && compatibilitySettings.enabledFor(m.id) })),
-  }));
+  });
+  // Online: no local identity, quota, subscriptions or client setup; the Portal session comes from
+  // the platform's sign-in and settings are managed by deployment, so the Portal is read-only.
+  app.get('/portal/api/status', async () => online
+    ? { ...localStatus(), online: true, auth: 'entra', database: 'postgresql', upstreamIdentity: undefined, defaultConnectionAuth: undefined, connectionsCount: null, quota: null, costAlerts: [], signInRequired: [], features: { paging: true, rateLimit: true, online: true } }
+    : localStatus());
       app.post('/portal/api/compatibility', async request => ({ compatibility: await compatibilitySettings.update(request.body, config.models.map(m => m.id)) }));
   app.post('/portal/api/quota', async request => {
     if (!options.guard) throw new GatewayError(409, 'quota_unavailable', 'Quota settings are available only in Azure mode.');
@@ -261,11 +268,23 @@ export function createGateway(options: GatewayOptions) {
   // The Portal and local scripts read the same request list.
   const listRequests = async (request: FastifyRequest, reply: FastifyReply) => {
     const caller = callerOf(request);
-    const range = listOptions(request.query);
+    const range = scopeFor(caller, request.query);
     try { return { data: withEstimates(await ledger.list(caller, range)), total: ledger.count ? await ledger.count(caller, range) : undefined }; }
     catch { app.log.error({ code: 'ledger_unavailable' }, 'Request records unavailable'); return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }
   };
   app.get('/portal/api/requests', listRequests);
+  // Online administrators see every caller's records (optionally one app's); everyone else their own.
+  function scopeFor(caller: string, query: unknown): ListOptions {
+    const range = listOptions(query);
+    if (!online || !caller.startsWith('admin:')) return range;
+    const app = object(query).app;
+    if (app !== undefined && (typeof app !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(app))) throw new GatewayError(400, 'invalid_request', 'app must be an app ID');
+    return { ...range, allCallers: true, ...(typeof app === 'string' ? { app } : {}) };
+  }
+  app.get('/portal/api/apps', async () => {
+    if (!options.onlineApps) throw new GatewayError(404, 'not_found', 'Not found');
+    return { apps: await options.onlineApps() };
+  });
   const clientTargets = options.clientTargets ?? defaultClientTargets;
   const target = (kind: unknown) => {
     const t = clientTargets().find(x => x.kind === kind);
@@ -333,7 +352,7 @@ export function createGateway(options: GatewayOptions) {
   });
   app.get('/portal/api/requests.csv', async (request, reply) => {
     const caller = callerOf(request);
-    const range = { ...listOptions(request.query), limit: MAX_LIST };
+    const range = { ...scopeFor(caller, request.query), limit: MAX_LIST };
     let rows, total;
     try { rows = withEstimates(await ledger.list(caller, range)); total = rows.length < MAX_LIST ? rows.length : await ledger.count?.(caller, range); }
     catch { return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }

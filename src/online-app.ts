@@ -150,6 +150,15 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),
     capture, databaseKind: 'postgresql', policy,
+    onlineApps: async () => {
+      const today = await policy.today().catch(() => []);
+      return issuers.apps().map(a => ({
+        appId: a.appId, label: a.label ?? null, kind: a.kind, issuer: a.kind === 'app' ? a.issuer : `Entra ${a.tenantId}`, audience: a.audience,
+        allowedModels: a.allowedModels ?? null, limits: a.limits, maxTokenLifetimeSeconds: a.maxTokenLifetimeSeconds,
+        ...(a.kind === 'entra' ? { requiredRoles: a.requiredRoles } : {}),
+        today: today.find(t => t.appId === a.appId) ?? { requests: 0, tokens: 0, costUsd: 0, users: 0 },
+      }));
+    },
     ...(deps.prices ? { prices: deps.prices } : {}), ...(deps.spool ? { spool: deps.spool } : {}),
     ...(deps.logger ? { logger: true } : {}),
     ...deps.extra,

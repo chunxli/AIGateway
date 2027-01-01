@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon, useTheme, type IconName } from './ui';
-import { api, describeError, post, type Attempt, type CostAlert, type Ctx, type Status, type UpstreamIdentity } from './lib';
+import { api, describeError, post, SESSION, type Attempt, type CostAlert, type Ctx, type Status, type UpstreamIdentity } from './lib';
 import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Requests } from './pages/Requests';
@@ -13,6 +13,7 @@ import { Inventory } from './pages/Inventory';
 import { Clients } from './pages/Clients';
 import { AddSubscription } from './pages/AddSubscription';
 import { CostAlertDialog, Costs, type CostState } from './pages/Costs';
+import { Apps } from './pages/Apps';
 import './style.css';
 
 const pages = {
@@ -28,6 +29,7 @@ const pages = {
   benchmark: { title: '主动测速', icon: 'benchmark', render: Benchmark },
   limits: { title: '额度设置', icon: 'limits', render: Limits },
   data: { title: '数据管理', icon: 'data', render: DataManagement },
+  apps: { title: '接入方', icon: 'plug', render: Apps },
 } satisfies Record<string, { title: string; icon: IconName; render: (p: { ctx: Ctx }) => React.ReactNode }>;
 type Section = keyof typeof pages;
 const navGroups: { label: string; items: Section[] }[] = [
@@ -35,6 +37,12 @@ const navGroups: { label: string; items: Section[] }[] = [
   { label: '观测', items: ['requests', 'usage', 'costs', 'performance'] },
   { label: '工具', items: ['playground', 'benchmark'] },
   { label: '设置', items: ['limits', 'data'] },
+];
+// Online: a read-only view of a shared deployment; local-only tools and settings are not offered.
+const onlineNavGroups: { label: string; items: Section[] }[] = [
+  { label: '工作区', items: ['overview', 'apps'] },
+  { label: '观测', items: ['requests', 'usage', 'performance'] },
+  { label: '工具', items: ['playground'] },
 ];
 
 function App() {
@@ -48,6 +56,14 @@ function App() {
     setStatus(await api<Status>('/portal/api/status', key));
     setVersion(v => v + 1);
   }, [token]);
+  // Online, the platform sign-in already authenticates the page: use that session instead of a key.
+  useEffect(() => {
+    let active = true;
+    void api<Status>('/portal/api/status', SESSION).then(s => {
+      if (active && s.auth === 'entra') { setStatus(s); setToken(SESSION); }
+    }).catch(() => { /* local Gateway: the key login below applies */ });
+    return () => { active = false; };
+  }, []);
   // Poll only while the browser Entra login is pending, so the page updates when it completes.
   const pending = status?.upstreamIdentity?.state === 'pending';
   useEffect(() => {
@@ -114,21 +130,21 @@ function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-icon"><Icon name="shield" size={18} /></div><div><strong>AI Gateway</strong><small>Control plane</small></div></div>
       <nav aria-label="主导航">
-        {navGroups.map(group => <div className="nav-group" key={group.label}>
+        {(status.online ? onlineNavGroups : navGroups).map(group => <div className="nav-group" key={group.label}>
           <div className="nav-label">{group.label}</div>
           {group.items.map(id => <button key={id} className={`nav-item ${section === id ? 'selected' : ''}`} aria-current={section === id ? 'page' : undefined} onClick={() => ctx.navigate(id)}><Icon name={pages[id].icon} /><span>{pages[id].title}</span></button>)}
         </div>)}
       </nav>
       <div className="sidebar-bottom">
         <div className={`env-chip ${status.mode === 'azure' ? 'live' : ''}`}><span className="dot" />{status.mode === 'azure' ? 'Azure 真实调用' : 'Mock 模式'}</div>
-        <small>本地开发模式 · 不适用于公网</small>
+        <small>{status.online ? '线上部署 · Entra 管理员登录' : '本地开发模式 · 不适用于公网'}</small>
       </div>
     </aside>
     <div className="workspace"><header className="topbar"><div className="crumbs">工作区<span className="slash">/</span><strong>{pages[section].title}</strong></div>
       <div className="top-actions">
         <button className="icon-button" title={theme === 'dark' ? '切换到浅色' : theme === 'light' ? '跟随系统' : '切换到深色'} aria-label="切换主题" onClick={() => setTheme(theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system')}><Icon name={theme === 'light' ? 'sun' : 'moon'} /></button>
         <button className="button small" onClick={() => void ctx.reload()}><Icon name="refresh" size={15} />刷新</button>
-        <button className="button small ghost" onClick={() => { setToken(''); setStatus(null); setSection('overview'); setError(''); setAlerts([]); setAcknowledged(new Set()); setOnboarding(false); }}><Icon name="logout" size={15} />退出</button>
+        <button className="button small ghost" onClick={() => { if (token === SESSION) { window.location.href = '/.auth/logout?post_logout_redirect_uri=/portal/'; return; } setToken(''); setStatus(null); setSection('overview'); setError(''); setAlerts([]); setAcknowledged(new Set()); setOnboarding(false); }}><Icon name="logout" size={15} />退出</button>
       </div></header>
       <main className="content">
         {needsSubscription && !onboarding && <div className="banner warn signin-banner" role="status"><Icon name="inventory" size={16} /><div><strong>还没有添加 Azure 订阅。</strong>登录你的 Azure 账号并选择订阅后，就能同步 Foundry 部署并接入 VS Code 与 Copilot CLI。</div><button className="button small" onClick={() => setOnboarding(true)}>添加订阅</button></div>}
