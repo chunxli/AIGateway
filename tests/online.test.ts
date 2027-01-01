@@ -23,7 +23,7 @@ const principal = (roles: string[], oid = 'admin-oid') => Buffer.from(JSON.strin
   auth_typ: 'aad', claims: [...roles.map(r => ({ typ: 'roles', val: r })), { typ: 'http://schemas.microsoft.com/identity/claims/objectidentifier', val: oid }],
 })).toString('base64');
 
-async function setup(over: Partial<OnlineConfig> = {}) {
+async function setup(over: Partial<OnlineConfig> = {}, clock?: () => number) {
   const upstream: { headers: Record<string, unknown>; body: Record<string, unknown> }[] = [];
   const mock = await startMock({ onRequest: (_p, body, headers) => upstream.push({ headers, body }) });
   closers.push(() => mock.close());
@@ -43,11 +43,11 @@ async function setup(over: Partial<OnlineConfig> = {}) {
   const scopes: string[] = [];
   const credential = { async getToken(scope: string) { scopes.push(scope); return { token: 'mi-token', expiresOnTimestamp: Date.now() + 3600_000 }; } };
   const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
-  const { app } = createOnlineGateway(online, { db, ledger, credential, jwks, allowLocalUpstream: true });
+  const { app, policy } = createOnlineGateway(online, { db, ledger, credential, jwks, allowLocalUpstream: true, ...(clock ? { now: clock } : {}) });
   closers.push(() => app.close());
   const call = (method: 'GET' | 'POST', url: string, headers: Record<string, string> = {}, payload?: unknown) =>
     app.inject({ method, url, headers: { host: 'aigw.example.com', ...headers }, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
-  return { app, ledger, db, upstream, scopes, call };
+  return { app, ledger, db, upstream, scopes, call, policy };
 }
 
 describe('online Gateway', () => {
@@ -117,5 +117,53 @@ describe('online Gateway', () => {
     const base = { publicOrigin: ORIGIN, identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' }, databaseUrl: 'postgresql://role@h/db', issuers: [{ kind: 'app', appId: 'a', issuer: 'https://x', jwksUri: 'https://x/j', audience: 'aigw' }], models: [] };
     expect(() => onlineConfigSchema.parse({ ...base, databaseUrl: 'postgresql://role:secret@h/db' })).toThrow('no password');
     expect(() => onlineConfigSchema.parse({ ...base, publicOrigin: 'http://aigw.example.com' })).toThrow();
+  });
+
+  describe('per-app limits', () => {
+    const issuer = (extra: Record<string, unknown>) => [{ kind: 'app' as const, appId: 'chat-app', issuer: 'https://auth.chat.example', jwksUri: 'https://auth.chat.example/jwks', audience: 'aigw', maxTokenLifetimeSeconds: 900, algorithms: ['ES256' as const], limits: {}, ...extra }];
+    const ask = (call: Awaited<ReturnType<typeof setup>>['call'], sub = 'user-1', model = 'mock-gpt') =>
+      call('POST', '/v1/responses', { authorization: `Bearer ${appToken({ sub })}` }, { model, input: 'x' });
+
+    it('refuses models outside the app allow-list before calling upstream', async () => {
+      const { call, upstream } = await setup({ issuers: issuer({ allowedModels: ['mock-gpt'] }) });
+      expect((await ask(call, 'user-1', 'mock-gpt')).statusCode).toBe(200);
+      const denied = await call('POST', '/v1/messages', { authorization: `Bearer ${appToken()}` }, { model: 'mock-claude', messages: [{ role: 'user', content: 'x' }] });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().error.type).toBe('model_not_allowed');
+      expect(upstream).toHaveLength(1);
+    });
+
+    it('rate-limits each user with retry-after, without affecting other users', async () => {
+      let now = Date.parse('2027-01-01T10:00:00Z');
+      const { call } = await setup({ issuers: issuer({ limits: { userRequestsPerMinute: 2 } }) }, () => now);
+      expect((await ask(call)).statusCode).toBe(200);
+      expect((await ask(call)).statusCode).toBe(200);
+      const limited = await ask(call);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json().error.type).toBe('rate_limited');
+      expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+      expect((await ask(call, 'user-2')).statusCode).toBe(200);
+      now += 31_000;
+      expect((await ask(call)).statusCode).toBe(200);
+    });
+
+    it('enforces daily token budgets from shared counters, resetting at midnight UTC', async () => {
+      let now = Date.parse('2027-01-01T23:00:00Z');
+      const { call, db, policy } = await setup({ issuers: issuer({ limits: { userDailyTokens: 10, dailyTokens: 100 } }) }, () => now);
+      expect((await ask(call)).statusCode).toBe(200);
+      await new Promise(r => setTimeout(r, 50));
+      const over = await ask(call);
+      expect(over.statusCode).toBe(429);
+      expect(over.json().error.type).toBe('daily_budget_exhausted');
+      expect(Number(over.headers['retry-after'])).toBe(3600);
+      expect((await ask(call, 'user-2')).statusCode).toBe(200);
+      await new Promise(r => setTimeout(r, 50));
+      // bigint comes back as a string from pg and a number from PGlite.
+      const rows = (await db.query("SELECT subject, requests, tokens FROM usage_counters WHERE app_id = 'chat-app' ORDER BY subject")).rows.map(r => ({ ...r, tokens: Number(r.tokens) }));
+      expect(rows).toEqual([{ subject: '', requests: 2, tokens: 28 }, { subject: 'user-1', requests: 1, tokens: 14 }, { subject: 'user-2', requests: 1, tokens: 14 }]);
+      expect(await policy.today()).toEqual([{ appId: 'chat-app', requests: 2, tokens: 28, costUsd: 0, users: 2 }]);
+      now += 3600_000;
+      expect((await ask(call)).statusCode).toBe(200);
+    });
   });
 });

@@ -17,6 +17,7 @@ import { applyClient, defaultClientTargets, enableByokSetting, planClient, type 
 import type { ModelOverrides } from './model-overrides.ts';
 import type { ModelCatalogStore } from './model-docs.ts';
 import { CaptureStore, type CaptureHandle } from './capture.ts';
+import type { UsagePolicy } from './usage-policy.ts';
 import { AdapterRegistry, foundryAdapter, type Protocol, type ProviderAdapter } from './adapters/index.ts';
 import { reconcile } from './reconcile.ts';
 import { month as costMonth } from './costs.ts';
@@ -97,6 +98,8 @@ export interface GatewayOptions {
   network?: OnlineNetwork;
   /** Online readiness check for /readyz, e.g. a database ping. */
   ready?: () => Promise<boolean>;
+  /** Online per-app admission (allowed models, rate limits, budgets) and usage accounting. */
+  policy?: UsagePolicy;
 }
 export function createGateway(options: GatewayOptions) {
   const online = options.network?.kind === 'online' ? options.network : undefined;
@@ -166,6 +169,7 @@ export function createGateway(options: GatewayOptions) {
   app.addHook('onClose', async () => { identity.dispose(); await Promise.all(writes); await capture.flush(); });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof GatewayError) {
+      if (error.retryAfter !== undefined) reply.header('retry-after', String(error.retryAfter));
       void reply.code(error.status).send({ error: { type: error.code, message: error.message } });
     } else {
       const status = error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
@@ -610,6 +614,10 @@ export function createGateway(options: GatewayOptions) {
       lastContentMs: observation.lastContentMs, streamStats: observation.streamStats,
       upstreamMeta: run.upstreamHeaders ? { ...run.upstreamHeaders, billing: observation.billing } : null,
     };
+    if (options.policy) {
+      const estimate = estimateCost(run.model, observation.usage, new Date(), prices, observation.billing);
+      options.policy.settle(run.caller, run.model, observation.usage, estimate.currency === 'USD' ? estimate.amount : null);
+    }
     if (queued >= 1000) {
       app.log.error({ code: 'ledger_queue_full', requestId, attemptId }, 'Usage record queued to the local spool');
       void spool?.append(attempt).catch(() => { app.log.error({ code: 'spool_write_failed', requestId, attemptId }, 'Usage record not persisted'); });
@@ -630,6 +638,8 @@ export function createGateway(options: GatewayOptions) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {
       app.post(path, async (request, reply) => {
         const resolved = await resolveInference(protocol, request);
+        // Refused before any attempt starts: no upstream call, nothing billed.
+        await options.policy?.admit(resolved.caller, resolved.model);
         const controller = new AbortController();
         const start = performance.now();
         const attemptId = randomUUID();

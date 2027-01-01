@@ -28,7 +28,7 @@ export interface ThinkingRecord {
   droppedThinking: number | null;
   transformations: Record<string, number> | null;
 }
-const migrations = ['001-initial.sql', '002-thinking.sql', '003-performance-billing.sql', '004-inventory-benchmark.sql', '005-request-captures.sql'];
+const migrations = ['001-initial.sql', '002-thinking.sql', '003-performance-billing.sql', '004-inventory-benchmark.sql', '005-request-captures.sql', '006-online.sql'];
 export interface ListOptions { limit?: number; offset?: number; since?: Date; model?: string; status?: 'ok' | 'error'; purpose?: Attempt['purpose'] }
 export const MAX_LIST = 10000;
 export interface Ledger {

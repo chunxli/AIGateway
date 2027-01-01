@@ -4,7 +4,11 @@ import { object } from './observation.ts';
 export class GatewayError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
+  /** Seconds a client should wait before retrying (sent as retry-after). */
+  readonly retryAfter: number | undefined;
+  constructor(status: number, code: string, message: string, details: { retryAfter?: number } = {}) {
+    super(message); this.status = status; this.code = code; this.retryAfter = details.retryAfter;
+  }
 }
 export const THINKING_BETA = 'thinking-binding-controls-2026-08-01';
 export type ThinkingPolicy = 'gateway_drop_block' | 'client' | 'none';

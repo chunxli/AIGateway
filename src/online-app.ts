@@ -8,6 +8,7 @@ import { SingleFlight } from './single-flight.ts';
 import { TrustedIssuers, issuersSchema } from './auth/issuers.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
+import { AppUsagePolicy } from './usage-policy.ts';
 import { CompatibilitySettings } from './compatibility-settings.ts';
 import type { Database, Ledger } from './db/ledger.ts';
 import type { LedgerSpool } from './db/spool.ts';
@@ -128,6 +129,8 @@ export interface OnlineDependencies {
   extra?: Partial<GatewayOptions>;
   /** Test hook: allow Foundry models on a local http mock upstream. Never set from configuration. */
   allowLocalUpstream?: boolean;
+  /** Test hook: clock for rate limits and daily budgets. */
+  now?: () => number;
 }
 
 /** Assembles the online Gateway: trusted-issuer callers, managed identity upstream, no local state. */
@@ -136,6 +139,7 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
   const credential = deps.credential ?? new ManagedIdentityCredential({ clientId: online.identity.inferenceClientId });
   const tokens = managedIdentityTokens(credential);
   const issuers = new TrustedIssuers(online.issuers, deps.jwks ? { jwks: deps.jwks } : {});
+  const policy = new AppUsagePolicy(issuers, { db: deps.db, ...(deps.now ? { now: deps.now } : {}), onError: () => console.error(JSON.stringify({ code: 'usage_counter_write_failed' })) });
   // Request bodies of end users are not stored online.
   const capture = new CaptureStore();
   capture.settings = { ...capture.settings, enabled: false };
@@ -145,10 +149,10 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
     network: { kind: 'online', publicOrigin: online.publicOrigin, ...(online.portal.enabled ? { portalAuthenticator: builtInAuthAdmin(online.portal.adminRole) } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),
-    capture, databaseKind: 'postgresql',
+    capture, databaseKind: 'postgresql', policy,
     ...(deps.prices ? { prices: deps.prices } : {}), ...(deps.spool ? { spool: deps.spool } : {}),
     ...(deps.logger ? { logger: true } : {}),
     ...deps.extra,
   });
-  return { app, config, issuers };
+  return { app, config, issuers, policy };
 }
