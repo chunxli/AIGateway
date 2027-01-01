@@ -29,14 +29,17 @@ param portalClientSecret string
 @description('Foundry accounts the Gateway may call: [{ name, resourceGroup }]. The inference identity gets the role below on each.')
 param foundryAccounts array
 
-@description('Foundry in other tenants via workload identity federation: [{ name, tenantId, clientId }]. clientId is the multi-tenant app registration that trusts the inference identity; models use it with "connection": "<name>". Role assignments in those tenants are made there (see docs).')
+@description('Legacy, imported once as Portal connections: Foundry in other tenants via workload identity federation, [{ name, tenantId, clientId }]. New connections are added in the Portal.')
 param federatedUpstreams array = []
 
 @description('Role granted on each Foundry account. Default: Cognitive Services User. Verify against your Foundry setup (see docs).')
 param foundryRoleDefinitionId string = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 
-@description('Gateway settings that are not derived here: { issuers, models, portal?, timeoutMs?, maxDurationMs? }. See config/gateway.online.example.json.')
-param gatewaySettings object
+@description('Optional: { portal?, timeoutMs?, maxDurationMs? } and, for a one-time import into the Portal-managed settings, { issuers?, models? }. After the first start, connections, models and apps are edited in the Portal (stored in the database).')
+param gatewaySettings object = {}
+
+@description('Object IDs of the only accounts allowed to administer the Gateway in the Portal (besides the Gateway.Admin role). Empty: any holder of the role.')
+param portalAdminObjectIds array = []
 
 @description('Existing (shared) PostgreSQL flexible server to use instead of creating one. Empty: create a dedicated server.')
 param postgresServerName string = ''
@@ -184,8 +187,14 @@ resource containerEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
 }
 
 var publicOrigin = 'https://${appName}.${containerEnv.properties.defaultDomain}'
+var portalSettings = gatewaySettings.?portal ?? {}
 var gatewayConfig = union(gatewaySettings, {
   publicOrigin: publicOrigin
+  portal: {
+    enabled: portalSettings.?enabled ?? true
+    adminRole: portalSettings.?adminRole ?? 'Gateway.Admin'
+    adminObjectIds: portalAdminObjectIds
+  }
   port: 8080
   identity: {
     inferenceClientId: inferenceIdentity.properties.clientId

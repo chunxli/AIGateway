@@ -28,9 +28,11 @@ There are two ways to run AI Gateway, with different security models.
 - Only an allow-list of routes exists online. Local features that write local files,
   start interactive sign-ins or store request bodies are not reachable, and request
   capture is off.
-- The Portal is read-only and opens only for Container Apps built-in authentication
-  principals with the `Gateway.Admin` app role, on the exact public origin. Enable the
-  Portal only together with that authentication (the template does).
+- The Portal opens only for Container Apps built-in authentication principals with the
+  `Gateway.Admin` app role (and, when configured, a listed object ID), on the exact public
+  origin. Enable the Portal only together with that authentication (the template does).
+  Administrators manage Foundry connections (IDs only, no secrets), models and apps;
+  changes are validated, same-origin only and recorded in an audit log.
 - Not yet verified on Azure: see the checklist in the deployment guide.
 
 ## Data stored locally

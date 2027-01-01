@@ -35,6 +35,37 @@ The Gateway configuration is assembled by the template from `gatewaySettings` (i
 portal) plus derived values: the public origin, both identities' client IDs and a database URL that
 carries no password. It reaches the app as the `GATEWAY_CONFIG_JSON` secret.
 
+## Settings: deployment vs. Portal
+
+| Where | What | Changed by |
+| --- | --- | --- |
+| Deployment (`GATEWAY_CONFIG_JSON`, from the template) | Public origin, the two managed identities, the database URL, Portal role and `portalAdminObjectIds` | Redeploying |
+| Gateway database (`gateway_settings`) | **Foundry connections, models, apps (trusted issuers) and their limits** | The administrator, in the Portal |
+
+Portal changes are validated (model endpoints, providers, references between connections, models and
+allowed models), saved with the version they were read at (a concurrent edit gets 409), recorded in
+`admin_audit`, and reach every replica within about 15 seconds. On the first start, any `issuers`,
+`models` or `federatedUpstreams` still in the deployment parameters are imported once; afterwards
+the database is authoritative and those parameters are ignored.
+
+**Only one administrator.** Set `portalAdminObjectIds` to the object ID of the administrator's
+account in the Gateway's tenant. Sign-ins with the `Gateway.Admin` role but another object ID get
+403. Also require assignment on the Portal's enterprise application, so unassigned accounts cannot
+sign in at all:
+
+```powershell
+az ad sp update --id <portal appId> --set appRoleAssignmentRequired=true
+```
+
+**In the Portal:**
+- **Foundry 连接**:
+  - Add a connection: same tenant (the inference managed identity) or another tenant (federated, with the app registration's client ID), plus the subscription to inventory.
+  - **Sync**, then **加入 Gateway** on a deployment: the model is served immediately.
+  - Set input/output limits and capabilities in the model list; delete models there too.
+  - A connection still used by a model cannot be deleted.
+- **接入方**: add or edit app-token issuers (mobile backends) and Entra callers, with allowed models and limits.
+- **审计日志**: who changed what.
+
 ## 1. Entra app registration (once)
 
 One app registration serves the Portal sign-in and, optionally, the audience for `entra` callers.
@@ -130,18 +161,23 @@ az ad sp create --id <upstream appId>
 az role assignment create --assignee <upstream appId> --role "Cognitive Services User" --scope <Foundry account resource ID>
 ```
 
-Creating the service principal may need an administrator of that tenant if users cannot consent to
-external applications there.
+Creating the service principal for an external app needs an administrator of that tenant, unless
+users may consent to applications there: then a one-time sign-in by an account of that tenant
+creates it (the app has no secret, so the returned code is useless to anyone):
 
-**Parameters**: add the upstream and point its models at it.
-
-```json
-"federatedUpstreams": { "value": [ { "name": "corp", "tenantId": "<foundry tenant ID>", "clientId": "<upstream appId>" } ] }
+```
+https://login.microsoftonline.com/<foundry tenant ID>/oauth2/v2.0/authorize?client_id=<upstream appId>&response_type=code&redirect_uri=https%3A%2F%2Flocalhost&scope=openid&prompt=consent
 ```
 
-and in `gatewaySettings.models`, `"connection": "corp"` on each model served by that tenant. Models
-without `connection` keep using the managed identity directly (Foundry in the Gateway's own tenant,
-listed in `foundryAccounts`). A model naming an unknown connection stops the Gateway at startup.
+(add `https://localhost` as a web redirect URI on the upstream app first, and remove it afterwards).
+
+For the Portal's resource inventory, also grant the service principal **Reader** on the subscription
+(or on the resource groups) that holds the Foundry accounts.
+
+**In the Portal** (Foundry 连接): add a federated connection with the Foundry tenant ID, its
+subscription and the upstream app's client ID, sync it and add the deployments you want to serve.
+Models without a connection keep using the managed identity directly (Foundry in the Gateway's own
+tenant, whose accounts are listed in `foundryAccounts` for the role assignment).
 
 Troubleshooting (in the Gateway logs the error code is `upstream_identity_unavailable`):
 
@@ -196,8 +232,9 @@ These could not be checked without Azure; confirm them once:
 
 ## Operations
 
-- **Configuration changes** (issuers, models, limits) are deployments, not Portal edits: several
-  replicas cannot share local files. Deploy with updated `gatewaySettings`; a new revision starts.
+- **Configuration changes**: connections, models, apps and limits are edited in the Portal (stored in
+  the database, shared by all replicas). Identities, origin, database and the administrator list are
+  deployment parameters.
 - **Scaling:** rate limits are per replica, so with N replicas the effective per-minute limit can be
   up to N times the configured value. Daily budgets are shared (PostgreSQL) and exact up to requests
   already in flight.

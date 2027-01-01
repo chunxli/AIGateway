@@ -14,6 +14,11 @@
     "portalClientId": {
       "value": "00000000-0000-0000-0000-000000000000"
     },
+    "portalAdminObjectIds": {
+      "value": [
+        "00000000-0000-0000-0000-000000000000"
+      ]
+    },
     "foundryAccounts": {
       "value": [
         {
@@ -39,8 +44,10 @@
     },
     "gatewaySettings": {
       "value": {
-        "issuers": [],
-        "models": []
+        "portal": {
+          "enabled": true,
+          "adminRole": "Gateway.Admin"
+        }
       }
     }
   }
