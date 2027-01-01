@@ -66,16 +66,23 @@ export function Benchmark({ ctx }: { ctx: Ctx }) {
     return () => { active = false; window.clearInterval(timer); };
   }, [ctx.token, enabled, running]);
   const body = { ...form, modelIds: models.map(m => m.id).filter(id => selected.includes(id)), mode };
+  // The estimate re-runs when the request content changes, not when a new but equal object is built.
+  const bodyKey = JSON.stringify(body);
+  const token = ctx.token;
   useEffect(() => {
     if (!enabled) return;
+    const body = JSON.parse(bodyKey) as typeof form & { modelIds: string[]; mode: typeof mode };
     setConfirm(false);
     if (!body.modelIds.length) { setEstimate(null); setEstimateError('请至少选择一个部署'); return; }
+    // A slower earlier estimate must not overwrite a newer one: the start button relies on it.
+    let active = true;
     const t = window.setTimeout(() => {
-      void post<Estimate>('/portal/api/benchmarks/estimate', ctx.token, body)
-        .then(e => { setEstimate(e); setEstimateError(''); }).catch(e => { setEstimate(null); setEstimateError(describeError(e)); });
+      void post<Estimate>('/portal/api/benchmarks/estimate', token, body)
+        .then(e => { if (active) { setEstimate(e); setEstimateError(''); } })
+        .catch(e => { if (active) { setEstimate(null); setEstimateError(describeError(e)); } });
     }, 250);
-    return () => window.clearTimeout(t);
-  }, [JSON.stringify(body), enabled]);
+    return () => { active = false; window.clearTimeout(t); };
+  }, [bodyKey, enabled, token]);
   if (!enabled) return <><BenchHeader /><Unavailable what="主动测速" /></>;
   const set = (k: keyof typeof form, v: string | number) => setForm(f => ({ ...f, [k]: v }));
   const toggle = (id: string) => setSelected(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]);

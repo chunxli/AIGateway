@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui';
 import { api, describeError, fmt, post, type Ctx, type Model } from '../lib';
 import { Unavailable } from './Operations';
@@ -24,7 +24,11 @@ function CatalogBar({ ctx, onRefreshed }: { ctx: Ctx; onRefreshed: () => void })
   const [state, setState] = useState<CatalogState | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<RefreshResult | null>(null);
-  useEffect(() => { void api<CatalogState>('/portal/api/model-catalog', ctx.token).then(setState).catch(() => {}); }, [ctx.token]);
+  useEffect(() => {
+    let active = true;
+    void api<CatalogState>('/portal/api/model-catalog', ctx.token).then(v => { if (active) setState(v); }).catch(() => {});
+    return () => { active = false; };
+  }, [ctx.token]);
   if (!state) return null;
   async function refresh() {
     setBusy(true);
@@ -150,8 +154,9 @@ export function Clients({ ctx }: { ctx: Ctx }) {
   const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const enabled = !!ctx.status.features?.clientSetup;
-  const load = () => api<{ clients: Plan[] }>('/portal/api/clients', ctx.token).then(r => setPlans(r.clients)).catch(e => ctx.setError(describeError(e)));
-  useEffect(() => { if (enabled) void load(); }, [ctx.token, ctx.version, enabled]);
+  const { token, version, setError } = ctx;
+  const load = useCallback(() => api<{ clients: Plan[] }>('/portal/api/clients', token).then(r => setPlans(r.clients)).catch(e => setError(describeError(e))), [token, setError]);
+  useEffect(() => { if (enabled) void load(); }, [load, version, enabled]);
   if (!enabled) return <><Header /><Unavailable what="客户端一键接入" /></>;
   async function copyKey() {
     try { await navigator.clipboard.writeText(ctx.token); setCopied(true); window.setTimeout(() => setCopied(false), 2000); }

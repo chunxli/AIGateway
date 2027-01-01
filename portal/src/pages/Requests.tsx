@@ -19,7 +19,12 @@ export function Requests({ ctx }: { ctx: Ctx }) {
   const [selected, setSelected] = useState<Attempt | null>(null);
   const [capture, setCapture] = useState<CaptureState | null>(null);
   const captureSupported = !!ctx.status.features?.capture;
-  useEffect(() => { if (captureSupported) void api<CaptureState>('/portal/api/capture', ctx.token).then(setCapture).catch(() => {}); }, [ctx.token, ctx.version, captureSupported]);
+  useEffect(() => {
+    if (!captureSupported) return;
+    let active = true;
+    void api<CaptureState>('/portal/api/capture', ctx.token).then(v => { if (active) setCapture(v); }).catch(() => {});
+    return () => { active = false; };
+  }, [ctx.token, ctx.version, captureSupported]);
   async function toggleCapture(on: boolean) {
     try { setCapture(await post<CaptureState>('/portal/api/capture/settings', ctx.token, { enabled: on })); }
     catch (e) { ctx.setError(describeError(e)); }
@@ -29,19 +34,20 @@ export function Requests({ ctx }: { ctx: Ctx }) {
     try { setCapture(await post<CaptureState>('/portal/api/capture/clear', ctx.token, { confirm: true })); }
     catch (e) { ctx.setError(describeError(e)); }
   }
+  const { token, version, setError } = ctx;
   useEffect(() => {
     let active = true;
     const q = new URLSearchParams({ limit: String(PAGE), offset: String(page * PAGE), ...(model !== 'all' ? { model } : {}), ...(status !== 'all' ? { status } : {}) });
     void (async () => {
-      const r = await api<{ data: Attempt[]; total?: number }>(`/portal/api/requests?${q}`, ctx.token);
+      const r = await api<{ data: Attempt[]; total?: number }>(`/portal/api/requests?${q}`, token);
       if (typeof r.total === 'number') { if (active) setResult({ rows: r.data, total: r.total, server: true }); return; }
       // Older backend: it honoured only `limit`, so fetch a larger window and page locally.
-      const all = (await api<{ data: Attempt[] }>('/portal/api/requests?limit=1000', ctx.token)).data;
+      const all = (await api<{ data: Attempt[] }>('/portal/api/requests?limit=1000', token)).data;
       const filtered = all.filter(a => (model === 'all' || a.model_id === model) && (status === 'all' || (status === 'ok') === (a.status === 'success')));
       if (active) setResult({ rows: filtered.slice(page * PAGE, (page + 1) * PAGE), total: filtered.length, server: false });
-    })().catch(e => { if (active) ctx.setError(describeError(e)); });
+    })().catch(e => { if (active) setError(describeError(e)); });
     return () => { active = false; };
-  }, [ctx.token, ctx.version, model, status, page]);
+  }, [token, version, setError, model, status, page]);
   const pages = Math.max(1, Math.ceil((result?.total ?? 0) / PAGE));
   async function exportCsv() {
     try {
@@ -51,7 +57,10 @@ export function Requests({ ctx }: { ctx: Ctx }) {
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement('a');
       a.href = url; a.download = `ai-gateway-requests-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
-      URL.revokeObjectURL(url);
+      // Revoking right after click() can cancel the download in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const cut = res.headers.get('x-aigw-truncated');
+      if (cut) ctx.setError(`记录较多，只导出了最新的 ${cut} 条；请用模型或状态筛选后分批导出。`);
     } catch (e) { ctx.setError(describeError(e)); }
   }
   return <>

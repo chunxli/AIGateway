@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../ui';
 import { api, bytes, describeError, post, type Ctx } from '../lib';
 import type { CaptureState } from './RequestDetails';
@@ -13,8 +13,9 @@ export function DataManagement({ ctx }: { ctx: Ctx }) {
   const [days, setDays] = useState<string>('');
   const [busy, setBusy] = useState('');
   const enabled = !!ctx.status.features?.maintenance;
-  const load = () => api<LedgerInfo>('/portal/api/ledger', ctx.token).then(i => { setInfo(i); setDays(i.retentionDays == null ? '' : String(i.retentionDays)); }).catch(e => ctx.setError(describeError(e)));
-  useEffect(() => { if (enabled) void load(); }, [ctx.token, enabled, ctx.version]);
+  const { token, version, setError } = ctx;
+  const load = useCallback(() => api<LedgerInfo>('/portal/api/ledger', token).then(i => { setInfo(i); setDays(i.retentionDays == null ? '' : String(i.retentionDays)); }).catch(e => setError(describeError(e))), [token, setError]);
+  useEffect(() => { if (enabled) void load(); }, [load, enabled, version]);
   if (!enabled) return <><DataHeader />{ctx.status.features ? <div className="notice">当前数据库不支持本地维护（例如外部 PostgreSQL）；请使用数据库自己的备份工具。</div> : <Unavailable what="数据管理" />}</>;
   async function act(name: string, fn: () => Promise<unknown>) {
     setBusy(name);
@@ -54,8 +55,14 @@ function CaptureStorage({ ctx }: { ctx: Ctx }) {
   const [days, setDays] = useState('');
   const [gb, setGb] = useState('');
   const [busy, setBusy] = useState(false);
-  const apply = (s: CaptureState) => { setState(s); setDays(s.retentionDays == null ? '' : String(s.retentionDays)); setGb(s.maxBytes == null ? '' : String(Math.round(s.maxBytes / 1024 ** 3 * 100) / 100)); };
-  useEffect(() => { void api<CaptureState>('/portal/api/capture', ctx.token).then(apply).catch(e => ctx.setError(describeError(e))); }, [ctx.token, ctx.version]);
+  // Only calls state setters, so it never changes.
+  const apply = useCallback((s: CaptureState) => { setState(s); setDays(s.retentionDays == null ? '' : String(s.retentionDays)); setGb(s.maxBytes == null ? '' : String(Math.round(s.maxBytes / 1024 ** 3 * 100) / 100)); }, []);
+  const { token, version, setError } = ctx;
+  useEffect(() => {
+    let active = true;
+    void api<CaptureState>('/portal/api/capture', token).then(s => { if (active) apply(s); }).catch(e => { if (active) setError(describeError(e)); });
+    return () => { active = false; };
+  }, [token, version, setError, apply]);
   if (!state || state.retentionDays === undefined) return null;
   const retentionDays = days.trim() === '' ? null : Number(days);
   const maxBytes = gb.trim() === '' ? null : Math.round(Number(gb) * 1024 ** 3);

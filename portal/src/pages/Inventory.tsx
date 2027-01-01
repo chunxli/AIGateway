@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Icon, Switch } from '../ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon, Switch, useLatest, useModal } from '../ui';
 import { api, describeError, post, type CatalogMatch, type Ctx } from '../lib';
 import { AddSubscription, AUTOSYNC_KEY } from './AddSubscription';
 
@@ -52,20 +52,23 @@ export function Inventory({ ctx }: { ctx: Ctx }) {
   const [create, setCreate] = useState<Account | null>(null);
   const enabled = !!ctx.status.features?.inventory;
   const multi = !!ctx.status.features?.connections;
-  const load = () => api<InventoryState>('/portal/api/inventory', ctx.token).then(setState).catch(e => ctx.setError(describeError(e)));
-  useEffect(() => { if (enabled && multi) void load(); }, [ctx.token, enabled, multi, ctx.version]);
+  const { token, version, setError, reload } = ctx;
+  const load = useCallback(() => api<InventoryState>('/portal/api/inventory', token).then(setState).catch(e => setError(describeError(e))), [token, setError]);
+  useEffect(() => { if (enabled && multi) void load(); }, [load, enabled, multi, version]);
   // Arriving from the add-subscription dialog's "同步资源" starts a sync of all subscriptions once.
-  useEffect(() => { if (enabled && multi && sessionStorage.getItem(AUTOSYNC_KEY)) { sessionStorage.removeItem(AUTOSYNC_KEY); void sync(); } }, [enabled, multi]);
+  const syncLatest = useLatest(() => sync());
+  useEffect(() => { if (enabled && multi && sessionStorage.getItem(AUTOSYNC_KEY)) { sessionStorage.removeItem(AUTOSYNC_KEY); void syncLatest.current(); } }, [enabled, multi, syncLatest]);
   // Poll only while a browser login is pending, so the connection status updates when it completes.
   const pending = state?.connections.some(c => c.status.state === 'pending');
   useEffect(() => {
     if (!pending) return;
-    const timer = window.setInterval(() => void api<{ connections: Connection[] }>('/portal/api/connections', ctx.token).then(r => setState(s => s ? { ...s, connections: r.connections } : s)).catch(() => {}), 2000);
-    return () => window.clearInterval(timer);
-  }, [pending, ctx.token]);
+    let active = true;
+    const timer = window.setInterval(() => void api<{ connections: Connection[] }>('/portal/api/connections', token).then(r => { if (active) setState(s => s ? { ...s, connections: r.connections } : s); }).catch(() => {}), 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [pending, token]);
   // When a login finishes, refresh the app status so the sign-in banner and model state update.
   const wasPending = useRef(false);
-  useEffect(() => { if (wasPending.current && !pending) void ctx.reload(); wasPending.current = !!pending; }, [pending]);
+  useEffect(() => { if (wasPending.current && !pending) void reload(); wasPending.current = !!pending; }, [pending, reload]);
   if (!ctx.status.features || (enabled && !multi)) return <><Header /><div className="banner warn"><Icon name="alert" size={16} /><div>多订阅资源盘点需要新版 Gateway 后端。当前运行的进程较旧，重启 Gateway 后即可使用；页面不会自动重启服务。</div></div></>;
   if (!enabled) return <><Header /><div className="notice">资源盘点只在 Azure 模式下可用。</div></>;
 
@@ -256,13 +259,9 @@ function ManualResources({ ctx, state, connections, onChange }: { ctx: Ctx; stat
 }
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const ref = useModal<HTMLDivElement>(onClose);
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <div className={`modal card ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={ref} tabIndex={-1} className={`modal card ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
       <div className="modal-head"><h2>{title}</h2><button className="icon-button small" aria-label="关闭" onClick={onClose}><Icon name="close" size={14} /></button></div>
       {children}
     </div>
@@ -285,16 +284,17 @@ function QuickAdd({ ctx, account, deployment, onClose, onAdded }: { ctx: Ctx; ac
     catch (e) { ctx.setError(describeError(e)); setLookup('idle'); }
   }
   // Prefill limits and capabilities from the published model catalog for this model and protocol.
+  const catalogAvailable = !!ctx.status.features?.modelCatalog, token = ctx.token;
   useEffect(() => {
-    if (!ctx.status.features?.modelCatalog || !form.protocol) { setMatch(null); return; }
+    if (!catalogAvailable || !form.protocol) { setMatch(null); return; }
     let active = true;
-    void api<{ match: CatalogMatch | null }>(`/portal/api/model-catalog/match?${new URLSearchParams({ baseModel: base, protocol: form.protocol })}`, ctx.token).then(r => {
+    void api<{ match: CatalogMatch | null }>(`/portal/api/model-catalog/match?${new URLSearchParams({ baseModel: base, protocol: form.protocol })}`, token).then(r => {
       if (!active) return;
       setMatch(r.match);
       if (r.match) { const m = r.match; setForm(f => ({ ...f, input: m.limits.input == null ? f.input : String(m.limits.input), output: m.limits.output == null ? f.output : String(m.limits.output), vision: m.capabilities.vision ?? f.vision, reasoning: m.capabilities.reasoning ?? f.reasoning })); }
     }).catch(() => {});
     return () => { active = false; };
-  }, [form.protocol, lookupRound]);
+  }, [form.protocol, lookupRound, base, catalogAvailable, token]);
   const invalidLimit = [form.input, form.output].some(v => v.trim() !== '' && !(Number.isInteger(Number(v)) && Number(v) > 0));
   async function submit() {
     setBusy(true);
@@ -344,7 +344,13 @@ function CreateDeployment({ ctx, account, onClose, onCreated }: { ctx: Ctx; acco
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState('');
-  useEffect(() => { void api<{ models: AccountModel[] }>(`/portal/api/inventory/models?accountId=${encodeURIComponent(account.id)}`, ctx.token).then(r => setModels(r.models)).catch(e => { ctx.setError(describeError(e)); onClose(); }); }, [account.id]);
+  const { token, setError } = ctx;
+  const closeLatest = useLatest(onClose);
+  useEffect(() => {
+    let active = true;
+    void api<{ models: AccountModel[] }>(`/portal/api/inventory/models?accountId=${encodeURIComponent(account.id)}`, token).then(r => { if (active) setModels(r.models); }).catch(e => { if (active) { setError(describeError(e)); closeLatest.current(); } });
+    return () => { active = false; };
+  }, [account.id, token, setError, closeLatest]);
   const model = models?.find(m => `${m.format}|${m.name}|${m.version}` === key);
   const skuInfo = model?.skus.find(s => s.name === sku);
   const cap = Number(capacity);

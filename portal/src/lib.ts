@@ -70,16 +70,31 @@ export interface Ctx {
  * Attempts since a time range start. Rows are also filtered client-side, because an older running
  * Gateway ignores `since` and simply returns its latest records.
  */
+// Shared by the pages that show the same range, so switching pages does not refetch up to 10,000 rows.
+// An entry is reused only for the same token and data version, and only briefly.
+const rangeCache = new Map<Range, { rows: Attempt[]; at: number; version: number; token: string }>();
+const RANGE_CACHE_MS = 30_000;
+function cachedRows(token: string, version: number, range: Range): Attempt[] | null {
+  const hit = rangeCache.get(range);
+  return hit && hit.token === token && hit.version === version && Date.now() - hit.at < RANGE_CACHE_MS ? hit.rows : null;
+}
 export function useRangeRows(ctx: Ctx, range: Range, enabled = true): Attempt[] | null {
-  const [rows, setRows] = useState<Attempt[] | null>(null);
+  const { token, version, setError } = ctx;
+  const [rows, setRows] = useState<Attempt[] | null>(() => cachedRows(token, version, range));
   useEffect(() => {
     if (!enabled) return;
+    const hit = cachedRows(token, version, range);
+    if (hit) { setRows(hit); return; }
     let active = true;
     const since = rangeStart(range);
-    void api<{ data: Attempt[] }>(`/portal/api/requests?limit=10000${since ? `&since=${encodeURIComponent(since)}` : ''}`, ctx.token)
-      .then(r => { if (active) setRows(since ? r.data.filter(a => new Date(a.created_at).getTime() >= Date.parse(since)) : r.data); })
-      .catch(e => { if (active) ctx.setError(describeError(e)); });
+    void api<{ data: Attempt[] }>(`/portal/api/requests?limit=10000${since ? `&since=${encodeURIComponent(since)}` : ''}`, token)
+      .then(r => {
+        const data = since ? r.data.filter(a => new Date(a.created_at).getTime() >= Date.parse(since)) : r.data;
+        rangeCache.set(range, { rows: data, at: Date.now(), version, token });
+        if (active) setRows(data);
+      })
+      .catch(e => { if (active) setError(describeError(e)); });
     return () => { active = false; };
-  }, [ctx.token, ctx.version, range, enabled]);
+  }, [token, version, setError, range, enabled]);
   return rows;
 }

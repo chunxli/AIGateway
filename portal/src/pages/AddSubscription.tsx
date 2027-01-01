@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Icon } from '../ui';
+import { Icon, useModal } from '../ui';
 import { api, describeError, post, type Ctx } from '../lib';
 
 type Tenant = { tenantId: string; name: string | null; domain: string | null; error: string | null; account: string | null };
@@ -16,16 +16,27 @@ export function AddSubscription({ ctx, onClose, onManual, onAdded }: { ctx: Ctx;
   const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState<number | null>(null);
-  useEffect(() => { void api<Discovery>('/portal/api/connections/discover', ctx.token).then(setD).catch(e => ctx.setError(describeError(e))); }, [ctx.token]);
+  const modal = useModal<HTMLDivElement>(onClose);
+  const { token, setError } = ctx;
+  useEffect(() => {
+    let active = true;
+    void api<Discovery>('/portal/api/connections/discover', token).then(v => { if (active) setD(v); }).catch(e => { if (active) setError(describeError(e)); });
+    return () => { active = false; };
+  }, [token, setError]);
   const pending = d?.state === 'pending';
   useEffect(() => {
     if (!pending) return;
-    const timer = window.setInterval(() => void api<Discovery>('/portal/api/connections/discover', ctx.token).then(next => {
+    // Polls one request at a time (a slow response never overlaps the next) and stops on unmount.
+    let active = true;
+    let timer = 0;
+    const poll = () => void api<Discovery>('/portal/api/connections/discover', ctx.token).then(next => {
+      if (!active) return;
       setD(next);
       // Preselect enabled, not-yet-added subscriptions once the list arrives.
       if (next.state === 'ready') setChosen(c => c.length ? c : next.subscriptions.filter(s => !s.added && (s.state ?? 'Enabled') === 'Enabled').map(s => s.subscriptionId));
-    }).catch(() => {}), 1500);
-    return () => window.clearInterval(timer);
+    }).catch(() => {}).finally(() => { if (active) timer = window.setTimeout(poll, 1500); });
+    timer = window.setTimeout(poll, 1500);
+    return () => { active = false; window.clearTimeout(timer); };
   }, [pending, ctx.token]);
   async function start(tenantId?: string) {
     try { setD(await post<Discovery>('/portal/api/connections/discover/start', ctx.token, tenantId ? { tenantId } : {})); } catch (e) { ctx.setError(describeError(e)); }
@@ -46,7 +57,7 @@ export function AddSubscription({ ctx, onClose, onManual, onAdded }: { ctx: Ctx;
   const subsOf = (t: Tenant) => (d?.subscriptions ?? []).filter(s => s.tenantId === t.tenantId);
 
   return <div className="modal-backdrop">
-    <div className="modal card modal-wide onboarding" role="dialog" aria-modal="true" aria-label="添加 Azure 订阅">
+    <div ref={modal} tabIndex={-1} className="modal card modal-wide onboarding" role="dialog" aria-modal="true" aria-label="添加 Azure 订阅">
       <div className="modal-head"><h2><Icon name="inventory" size={18} /> 添加 Azure 订阅</h2>{added === null && <button className="icon-button small" aria-label="关闭" onClick={onClose}><Icon name="close" size={14} /></button>}</div>
       {added !== null ? <>
         <div className="banner"><Icon name="check" size={16} /><div><strong>已添加 {added} 个订阅</strong>，已使用你的登录，无需再次登录。</div></div>

@@ -60,14 +60,15 @@ function Section({ title, line, http }: { title: string; line: string; http: Htt
 export function RequestDetails({ ctx, attempt, captureSupported, onClose }: { ctx: Ctx; attempt: Attempt; captureSupported: boolean; onClose: () => void }) {
   const [capture, setCapture] = useState<Capture | null | undefined>(captureSupported ? undefined : null);
   const [tab, setTab] = useState<Tab>('request');
+  const { token, setError } = ctx;
   useEffect(() => {
     if (!captureSupported) return;
     let active = true;
-    void api<{ capture: Capture | null }>(`/portal/api/requests/${encodeURIComponent(attempt.attempt_id)}/capture`, ctx.token)
+    void api<{ capture: Capture | null }>(`/portal/api/requests/${encodeURIComponent(attempt.attempt_id)}/capture`, token)
       .then(r => { if (active) setCapture(r.capture); })
-      .catch(e => { if (active) { setCapture(null); ctx.setError(describeError(e)); } });
+      .catch(e => { if (active) { setCapture(null); setError(describeError(e)); } });
     return () => { active = false; };
-  }, [attempt.attempt_id, captureSupported]);
+  }, [attempt.attempt_id, captureSupported, token, setError]);
   const when = new Date(attempt.created_at);
   const meta = attempt.upstream_meta;
   const facts: [string, React.ReactNode][] = [

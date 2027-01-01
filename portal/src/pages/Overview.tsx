@@ -1,28 +1,9 @@
 import { useState } from 'react';
 import { money, percentile, usageByModel } from '../metrics';
 import { ActivityChart, Icon, Segmented, Switch } from '../ui';
-import { describeError, ms, post, useRangeRows, type Attempt, type Compatibility, type Ctx, type RateLimit, type UpstreamIdentity } from '../lib';
+import { latestRateLimits, thinkingImpact } from '../insights';
+import { describeError, ms, post, useRangeRows, type Compatibility, type Ctx, type UpstreamIdentity } from '../lib';
 
-/** Thinking compatibility impact over Messages attempts in the window. */
-export function thinkingImpact(rows: readonly Attempt[]) {
-  const messages = rows.filter(r => r.thinking);
-  const applied = messages.filter(r => r.thinking!.policy === 'gateway_drop_block');
-  const affected = applied.filter(r => (r.thinking!.droppedThinking ?? 0) > 0);
-  const dropped = affected.reduce((sum, r) => sum + (r.thinking!.droppedThinking ?? 0), 0);
-  const unknown = applied.filter(r => r.thinking!.droppedThinking === null).length;
-  return { messages: messages.length, applied: applied.length, affected: affected.length, dropped, unknown };
-}
-/** Latest reported rate-limit headroom per model (newest attempt that carried the headers). */
-export function latestRateLimits(rows: readonly Attempt[]): { model: string; at: string; rateLimit: RateLimit }[] {
-  const seen = new Map<string, { model: string; at: string; rateLimit: RateLimit }>();
-  for (const r of rows) {
-    const rl = r.upstream_meta?.rateLimit;
-    if (!rl) continue;
-    const prev = seen.get(r.model_id);
-    if (!prev || r.created_at > prev.at) seen.set(r.model_id, { model: r.model_id, at: r.created_at, rateLimit: rl });
-  }
-  return [...seen.values()];
-}
 function Headroom({ label, remaining, limit, reset }: { label: string; remaining: number | null; limit: number | null; reset: string | null }) {
   const share = remaining != null && limit ? remaining / limit : null;
   return <div className="quota"><div><span>{label}</span><strong>{remaining == null ? '未知' : remaining.toLocaleString()} / {limit == null ? '未知' : limit.toLocaleString()}</strong></div>

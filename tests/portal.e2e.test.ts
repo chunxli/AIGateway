@@ -23,6 +23,10 @@ import { startMock } from '../src/testkit/mock.ts';
 const edge = [process.env.EDGE_PATH, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Microsoft/Edge/Application/msedge.exe', '/usr/bin/microsoft-edge']
   .find((p): p is string => !!p && existsSync(p));
 const runnable = !!edge && existsSync('portal-dist/index.html');
+// Locally the suite skips without Edge or a build; in CI a skip would hide a broken Portal.
+it.runIf(!!process.env.CI && !runnable)('has Microsoft Edge and a built Portal in CI', () => {
+  throw new Error(`Portal end-to-end tests cannot run: ${edge ? 'portal-dist is missing (run npm run build)' : 'Microsoft Edge not found (set EDGE_PATH)'}`);
+});
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 class Browser {

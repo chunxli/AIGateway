@@ -13,7 +13,7 @@ export function Login({ onSubmit, error }: { onSubmit: (secret: string) => Promi
     <section className="login-hero" aria-hidden="true">
       <div className="brand"><div className="brand-icon"><Icon name="shield" size={18} /></div><div><strong>AI Gateway</strong><small>Control plane</small></div></div>
       <h2>统一接入 Foundry 模型<br />观测每一次调用</h2>
-      <ul><li><Icon name="check" size={16} />Anthropic Messages 与 OpenAI Responses 原生透传</li><li><Icon name="check" size={16} />请求级用量、费用估算与性能分位数</li><li><Icon name="check" size={16} />Entra 上游身份，无自动重试，不记录对话正文</li></ul>
+      <ul><li><Icon name="check" size={16} />Anthropic Messages 与 OpenAI Responses 原生透传</li><li><Icon name="check" size={16} />请求级用量、费用估算与性能分位数</li><li><Icon name="check" size={16} />Entra 上游身份，无自动重试；请求抓包（含正文）默认保留 7 天，可在请求记录页关闭</li></ul>
     </section>
     <div className="login-card">
       <p className="eyebrow">Local development portal</p>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Icon } from '../ui';
+import { Icon, useModal } from '../ui';
 import { api, describeError, post, type CostAlert, type Ctx } from '../lib';
 
 type CostResult = { connectionId: string; subscriptionId: string; month: string; queriedAt: string; status: 'ok' | 'failed'; error: string | null; total: number | null; currency: string | null; byService: { service: string; cost: number }[]; refreshError?: { at: string; error: string } | null };
@@ -14,7 +14,13 @@ export function Costs({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const enabled = !!ctx.status.features?.costs;
-  useEffect(() => { if (enabled) void api<CostState>('/portal/api/costs', ctx.token).then(setState).catch(e => ctx.setError(describeError(e))); }, [ctx.token, enabled, ctx.version]);
+  const { token, version: dataVersion, setError } = ctx;
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    void api<CostState>('/portal/api/costs', token).then(v => { if (active) setState(v); }).catch(e => { if (active) setError(describeError(e)); });
+    return () => { active = false; };
+  }, [token, setError, enabled, dataVersion]);
   if (!ctx.status.features?.costs) return <><Header /><div className="notice">{ctx.status.mode === 'azure' ? '订阅费用需要新版 Gateway 后端；重启 Gateway 后即可使用。' : '订阅费用只在 Azure 模式下可用。'}</div></>;
 
   async function refresh(connectionId?: string) {
@@ -75,8 +81,10 @@ function Header({ action }: { action?: React.ReactNode }) {
 
 /** App-level popup for subscriptions whose month-to-date cost has passed their threshold. */
 export function CostAlertDialog({ alerts, onAcknowledge, onView }: { alerts: CostAlert[]; onAcknowledge: () => void; onView: () => void }) {
+  // No Escape: closing this alert means acknowledging it, which should be a deliberate click.
+  const modal = useModal<HTMLDivElement>();
   return <div className="modal-backdrop">
-    <div className="modal card" role="alertdialog" aria-modal="true" aria-label="费用超过阈值">
+    <div ref={modal} tabIndex={-1} className="modal card" role="alertdialog" aria-modal="true" aria-label="费用超过阈值">
       <div className="modal-head"><h2><Icon name="alert" size={18} /> 订阅费用超过阈值</h2></div>
       {alerts.map(a => <div className="sub-row" key={a.connectionId}><div><strong>{a.label}</strong><small>{a.month} 本月至今</small></div><div className="num"><strong className="bad-text">{amount(a.total, a.currency)}</strong><small> / 阈值 {amount(a.threshold, a.currency)}</small></div></div>)}
       <p className="muted small">金额来自 Azure Cost Management，存在数小时延迟，不是最终账单。确认后同一月份、同一阈值不再提醒。</p>
@@ -92,13 +100,14 @@ type Reconciliation = { month: string; currency: string | null; gatewayCurrency:
 function Reconcile({ ctx, rows, version }: { ctx: Ctx; rows: Row[]; version: string }) {
   const [connectionId, setConnectionId] = useState(rows[0]!.connectionId);
   const [data, setData] = useState<Reconciliation | null>(null);
+  const { token, version: dataVersion, setError } = ctx;
   const [onlyGateway, setOnlyGateway] = useState(true);
   useEffect(() => {
     let active = true;
     setData(null);
-    void api<Reconciliation>(`/portal/api/costs/reconcile?connectionId=${encodeURIComponent(connectionId)}`, ctx.token).then(d => { if (active) setData(d); }).catch(e => ctx.setError(describeError(e)));
+    void api<Reconciliation>(`/portal/api/costs/reconcile?connectionId=${encodeURIComponent(connectionId)}`, token).then(d => { if (active) setData(d); }).catch(e => { if (active) setError(describeError(e)); });
     return () => { active = false; };
-  }, [connectionId, version, ctx.version]);
+  }, [connectionId, version, dataVersion, token, setError]);
   const shown = (data?.rows ?? []).filter(r => !onlyGateway || r.requests > 0);
   const sameCurrency = !!data?.currency && data.currency === data.gatewayCurrency;
   const totals = shown.reduce((t, r) => ({ azure: t.azure + (r.azureCost ?? 0), est: t.est + r.gatewayEstimate, req: t.req + r.requests }), { azure: 0, est: 0, req: 0 });

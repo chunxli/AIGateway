@@ -34,7 +34,10 @@ export type ModelPerformance = {
 };
 export function performanceByModel(attempts: readonly MetricAttempt[]): ModelPerformance[] {
   const groups = new Map<string, MetricAttempt[]>();
-  for (const a of attempts) groups.set(a.model_id, [...(groups.get(a.model_id) ?? []), a]);
+  for (const a of attempts) {
+    const group = groups.get(a.model_id);
+    if (group) group.push(a); else groups.set(a.model_id, [a]);
+  }
   return [...groups].map(([model, rows]) => {
     // Latency percentiles only use successful attempts; failures are counted separately.
     const ok = rows.filter(r => r.status === 'success');

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { thinkingRestrictions, type ThinkingMode } from '../thinking';
+import { SseDataReader } from '../sse';
+import { limitsIncrease, quotaKeys } from '../quota';
 import { Icon } from '../ui';
 import { describeError, fmt, post, supports, type Ctx, type Quota, type QuotaLimits } from '../lib';
 
@@ -25,10 +27,6 @@ function QuotaLimitField({ id, label, unit, min, value, used, onChange }: QuotaL
     </div>
     {used !== undefined && <small className="muted">当前已用 {used}{unit === '次' ? ' 次' : ''}</small>}
   </div>;
-}
-const quotaKeys = ['total', 'opus', 'image', 'reasoning', 'maxOutput'] as const;
-export function limitsIncrease(current: QuotaLimits, next: QuotaLimits): boolean {
-  return quotaKeys.some(key => current[key] !== null && (next[key] === null || next[key]! > current[key]!));
 }
 export function Limits({ ctx }: { ctx: Ctx }) {
   const quota = ctx.status.quota;
@@ -96,27 +94,20 @@ export function Playground({ ctx }: { ctx: Ctx }) {
       if (!res.ok) { const data = await res.json().catch(() => null); throw new Error(data?.error?.message ?? `上游错误 (${res.status})`); }
       if (!res.body) throw new Error('响应没有流内容');
       const reader = res.body.getReader(), decoder = new TextDecoder();
-      let line = '', lines: string[] = [], skipLf = false, terminal = false;
-      const dispatch = () => {
-        const payload = lines.filter(v => v.startsWith('data:')).map(v => v.slice(5).trimStart()).join('\n');
-        lines = [];
-        if (!payload || payload === '[DONE]') return;
+      let terminal = false;
+      const sse = new SseDataReader(payload => {
         const item = JSON.parse(payload);
         if (item.type === 'error' || item.type === 'response.failed' || item.type === 'response.incomplete') throw new Error('上游流未成功完成，请查看请求记录');
         if (item.type === 'message_stop' || item.type === 'response.completed') terminal = true;
         if (item.type === 'content_block_delta' && item.delta?.type === 'text_delta') setAnswer(v => v + item.delta.text);
         if (item.type === 'response.output_text.delta' && typeof item.delta === 'string') setAnswer(v => v + item.delta);
-      };
+      });
       while (true) {
         const chunk = await reader.read();
-        const text = decoder.decode(chunk.value, { stream: !chunk.done });
-        for (const char of text) {
-          if (skipLf) { skipLf = false; if (char === '\n') continue; }
-          if (char === '\r' || char === '\n') { if (line) { lines.push(line); line = ''; } else dispatch(); skipLf = char === '\r'; }
-          else line += char;
-        }
+        sse.push(decoder.decode(chunk.value, { stream: !chunk.done }));
         if (chunk.done) break;
       }
+      sse.finish();
       if (!terminal) throw new Error('响应中断：未收到终止事件');
     } catch (e) { ctx.setError(controller.signal.aborted ? '请求已取消' : describeError(e)); }
     finally { setAbort(null); await ctx.reload().catch(() => {}); }

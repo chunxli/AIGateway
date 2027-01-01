@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { hourlyActivity, type ActivityRow } from './insights';
 
 // Hand-drawn 24px stroke icons; inline so the strict CSP needs no external assets.
 const paths = {
@@ -63,18 +64,6 @@ export function useTheme(): [Theme, (theme: Theme) => void] {
   return [theme, setTheme];
 }
 
-type ActivityRow = { created_at: string; status: string };
-/** Hourly request counts for the last 24 hours, split into successful and other attempts. */
-export function hourlyActivity(rows: readonly ActivityRow[], now = Date.now()): { hour: number; ok: number; other: number }[] {
-  const buckets = Array.from({ length: 24 }, (_, i) => ({ hour: i, ok: 0, other: 0 }));
-  for (const r of rows) {
-    const age = now - new Date(r.created_at).getTime();
-    if (age < 0 || age >= 24 * 3600_000) continue;
-    const bucket = buckets[23 - Math.floor(age / 3600_000)]!;
-    if (r.status === 'success') bucket.ok++; else bucket.other++;
-  }
-  return buckets;
-}
 export function ActivityChart({ rows }: { rows: readonly ActivityRow[] }) {
   const data = hourlyActivity(rows);
   const max = Math.max(1, ...data.map(d => d.ok + d.other));
@@ -89,4 +78,44 @@ export function ActivityChart({ rows }: { rows: readonly ActivityRow[] }) {
     <div className="activity-axis"><span>24 小时前</span><span>12 小时前</span><span>现在</span></div>
     <div className="legend"><span><i className="ok" />成功</span><span><i className="other" />失败 / 取消 / 超时</span></div>
   </div>;
+}
+
+const openModals: object[] = [];
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+/**
+ * Modal keyboard behaviour: focus moves into the dialog, Tab stays inside it, Escape calls onEscape
+ * (when given), and focus returns to where it was when the dialog closes.
+ */
+export function useModal<T extends HTMLElement>(onEscape?: () => void): RefObject<T | null> {
+  const ref = useRef<T | null>(null);
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const root = ref.current;
+    const self = {};
+    openModals.push(self);
+    (root?.querySelector<HTMLElement>(FOCUSABLE) ?? root)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      // Only the topmost dialog reacts; Escape on an alert must not close the dialog under it.
+      if (openModals[openModals.length - 1] !== self) return;
+      if (e.key === 'Escape' && escape.current) { e.preventDefault(); escape.current(); return; }
+      if (e.key !== 'Tab' || !root) return;
+      const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0]!, last = items[items.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); openModals.splice(openModals.indexOf(self), 1); previous?.focus(); };
+  }, []);
+  return ref;
+}
+
+/** The latest value in a ref: effects can call a parent's inline callback without re-running for it. */
+export function useLatest<T>(value: T): RefObject<T> {
+  const ref = useRef(value);
+  useEffect(() => { ref.current = value; });
+  return ref;
 }

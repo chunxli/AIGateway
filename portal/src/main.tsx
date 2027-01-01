@@ -67,18 +67,24 @@ function App() {
   const [onboarding, setOnboarding] = useState(false);
   const needsSubscription = status?.mode === 'azure' && !!status.features?.discover && status.connectionsCount === 0;
   useEffect(() => { if (token && needsSubscription && !sessionStorage.getItem('aigw-onboarding-dismissed')) setOnboarding(true); }, [token, needsSubscription]);
-  useEffect(() => { setAlerts(status?.costAlerts ?? []); }, [status?.costAlerts]);
+  // Alerts acknowledged in this session stay hidden even if a status fetched before the acknowledgement
+  // was saved still lists them; a new month or threshold has a new key and alerts again.
+  const [acknowledged, setAcknowledged] = useState<ReadonlySet<string>>(new Set());
+  const alertKey = (a: CostAlert) => `${a.connectionId}|${a.month}|${a.threshold}`;
+  const showAlerts = useCallback((list: CostAlert[]) => setAlerts(list.filter(a => !acknowledged.has(alertKey(a)))), [acknowledged]);
+  useEffect(() => { showAlerts(status?.costAlerts ?? []); }, [status?.costAlerts, showAlerts]);
   const costsEnabled = !!status?.features?.costs;
   useEffect(() => {
     if (!token || !costsEnabled) return;
     let active = true;
     const timer = window.setInterval(() => {
-      void api<CostState>('/portal/api/costs', token).then(c => { if (active) setAlerts(c.alerts); }).catch(() => {});
+      void api<CostState>('/portal/api/costs', token).then(c => { if (active) showAlerts(c.alerts); }).catch(() => {});
     }, 5 * 60_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [token, costsEnabled]);
+  }, [token, costsEnabled, showAlerts]);
   async function acknowledge() {
     const current = alerts;
+    setAcknowledged(previous => new Set([...previous, ...current.map(alertKey)]));
     setAlerts([]);
     try { for (const a of current) await post('/portal/api/costs/ack', token, { connectionId: a.connectionId }); }
     catch (e) { setError(describeError(e)); }
@@ -93,12 +99,14 @@ function App() {
       setToken(secret);
     } catch (e) { setStatus(null); setError(describeError(e)); }
   }
+  // Stable across renders, so pages can list it as an effect dependency.
+  const reloadSafely = useCallback(() => reload().catch(e => setError(describeError(e))), [reload]);
   if (!token || !status) return <Login onSubmit={login} error={error} />;
 
   const ctx: Ctx = {
     token, status, version, setError,
     setStatus: update => setStatus(s => s ? update(s) : s),
-    reload: () => reload().catch(e => setError(describeError(e))),
+    reload: reloadSafely,
     navigate: id => { if (id in pages) { setSection(id as Section); setError(''); } },
   };
   const Page = pages[section].render;
@@ -120,7 +128,7 @@ function App() {
       <div className="top-actions">
         <button className="icon-button" title={theme === 'dark' ? '切换到浅色' : theme === 'light' ? '跟随系统' : '切换到深色'} aria-label="切换主题" onClick={() => setTheme(theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system')}><Icon name={theme === 'light' ? 'sun' : 'moon'} /></button>
         <button className="button small" onClick={() => void ctx.reload()}><Icon name="refresh" size={15} />刷新</button>
-        <button className="button small ghost" onClick={() => { setToken(''); setStatus(null); setSection('overview'); }}><Icon name="logout" size={15} />退出</button>
+        <button className="button small ghost" onClick={() => { setToken(''); setStatus(null); setSection('overview'); setError(''); setAlerts([]); setAcknowledged(new Set()); setOnboarding(false); }}><Icon name="logout" size={15} />退出</button>
       </div></header>
       <main className="content">
         {needsSubscription && !onboarding && <div className="banner warn signin-banner" role="status"><Icon name="inventory" size={16} /><div><strong>还没有添加 Azure 订阅。</strong>登录你的 Azure 账号并选择订阅后，就能同步 Foundry 部署并接入 VS Code 与 Copilot CLI。</div><button className="button small" onClick={() => setOnboarding(true)}>添加订阅</button></div>}

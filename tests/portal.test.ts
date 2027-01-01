@@ -44,3 +44,49 @@ describe('Portal thinking and acceptance limits', () => {
     }).exhausted).toBe(false);
   });
 });
+
+describe('Portal helpers', () => {
+  it('reads Playground SSE at any split, with CR, LF or CRLF, including a last event without a blank line', async () => {
+    const { SseDataReader } = await import('../portal/src/sse.ts');
+    const text = 'event: x\r\ndata: {"a":1}\r\n\r\n: comment\rdata: {"b":\rdata: 2}\r\rdata: [DONE]\n\ndata: {"c":3}';
+    for (let split = 0; split <= text.length; split++) {
+      const got: string[] = [];
+      const reader = new SseDataReader(p => got.push(p));
+      reader.push(text.slice(0, split)); reader.push(text.slice(split)); reader.finish();
+      expect(got).toEqual(['{"a":1}', '{"b":\n2}', '{"c":3}']);
+    }
+  });
+  it('asks for confirmation only when a quota limit is raised or removed', async () => {
+    const { limitsIncrease } = await import('../portal/src/quota.ts');
+    const base = { total: 10, opus: 2, image: null, reasoning: 5, maxOutput: 1000 };
+    expect(limitsIncrease(base, { ...base, total: 5 })).toBe(false);
+    expect(limitsIncrease(base, { ...base, image: 3 })).toBe(false);
+    expect(limitsIncrease(base, { ...base, total: 11 })).toBe(true);
+    expect(limitsIncrease(base, { ...base, opus: null })).toBe(true);
+  });
+});
+
+describe('overview aggregations', () => {
+  it('counts thinking compatibility impact over Messages attempts only', async () => {
+    const { thinkingImpact } = await import('../portal/src/insights.ts');
+    const t = (policy: string, droppedThinking: number | null) => ({ thinking: { policy, droppedThinking } });
+    expect(thinkingImpact([{ thinking: null }, t('client', 0), t('gateway_drop_block', 0), t('gateway_drop_block', 3), t('gateway_drop_block', null)]))
+      .toEqual({ messages: 4, applied: 3, affected: 1, dropped: 3, unknown: 1 });
+  });
+  it('keeps the newest rate-limit headers per model', async () => {
+    const { latestRateLimits } = await import('../portal/src/insights.ts');
+    const r = (model_id: string, created_at: string, remaining: number | null) => ({ model_id, created_at, upstream_meta: remaining === null ? null : { rateLimit: { remaining } } });
+    const got = latestRateLimits([r('a', '2026-01-01T01:00:00Z', 5), r('a', '2026-01-01T03:00:00Z', 7), r('a', '2026-01-01T04:00:00Z', null), r('b', '2026-01-01T02:00:00Z', 9)]);
+    expect(got).toEqual([{ model: 'a', at: '2026-01-01T03:00:00Z', rateLimit: { remaining: 7 } }, { model: 'b', at: '2026-01-01T02:00:00Z', rateLimit: { remaining: 9 } }]);
+  });
+  it('buckets the last 24 hours by hour, ignoring future and older rows', async () => {
+    const { hourlyActivity } = await import('../portal/src/insights.ts');
+    const now = Date.parse('2026-01-02T00:00:00Z');
+    const at = (hoursAgo: number) => new Date(now - hoursAgo * 3600_000).toISOString();
+    const b = hourlyActivity([{ created_at: at(0.5), status: 'success' }, { created_at: at(0.2), status: 'failed' }, { created_at: at(23.5), status: 'success' }, { created_at: at(25), status: 'success' }, { created_at: at(-1), status: 'success' }], now);
+    expect(b).toHaveLength(24);
+    expect(b[23]).toEqual({ hour: 23, ok: 1, other: 1 });
+    expect(b[0]).toEqual({ hour: 0, ok: 1, other: 0 });
+    expect(b.reduce((n, x) => n + x.ok + x.other, 0)).toBe(3);
+  });
+});
