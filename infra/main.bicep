@@ -35,6 +35,18 @@ param foundryRoleDefinitionId string = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 @description('Gateway settings that are not derived here: { issuers, models, portal?, timeoutMs?, maxDurationMs? }. See config/gateway.online.example.json.')
 param gatewaySettings object
 
+@description('Existing (shared) PostgreSQL flexible server to use instead of creating one. Empty: create a dedicated server.')
+param postgresServerName string = ''
+@description('Resource group of that existing server.')
+param postgresResourceGroup string = resourceGroup().name
+@description('Only with an existing server: make the runtime identity its Entra administrator. Off by default, because on a shared server that role reaches the other apps\' databases; use the dedicated role script in the docs instead.')
+param postgresRegisterEntraAdmin bool = false
+
+@description('Existing (shared) container registry to pull from instead of creating one. Empty: create a dedicated registry.')
+param registryName string = ''
+@description('Resource group of that existing registry.')
+param registryResourceGroup string = resourceGroup().name
+
 @minValue(1)
 param minReplicas int = 1
 @minValue(1)
@@ -45,6 +57,14 @@ var suffix = uniqueString(resourceGroup().id, namePrefix)
 var image = deployApp ? (empty(containerImage) ? fail('containerImage is required when deployApp is true') : containerImage) : ''
 var appName = '${namePrefix}-gateway'
 var databaseName = 'aigw'
+var sharedRegistry = !empty(registryName)
+var acrName = sharedRegistry ? registryName : '${namePrefix}acr${suffix}'
+var acrResourceGroup = sharedRegistry ? registryResourceGroup : resourceGroup().name
+var acrLoginServer = '${toLower(acrName)}.azurecr.io'
+var sharedPostgres = !empty(postgresServerName)
+var pgName = sharedPostgres ? postgresServerName : '${namePrefix}-pg-${suffix}'
+var pgResourceGroup = sharedPostgres ? postgresResourceGroup : resourceGroup().name
+var pgHost = '${pgName}.postgres.database.azure.com'
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${namePrefix}-logs-${suffix}'
@@ -64,21 +84,19 @@ resource runtimeIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-
   location: location
 }
 
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
-  name: '${namePrefix}acr${suffix}'
+resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = if (!sharedRegistry) {
+  name: acrName
   location: location
   sku: { name: 'Basic' }
   properties: { adminUserEnabled: false }
 }
 
-resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, runtimeIdentity.id, 'acrpull')
-  scope: registry
-  properties: {
-    principalId: runtimeIdentity.properties.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
-  }
+// AcrPull only, on the dedicated or the shared registry.
+module acrPull 'modules/acr-pull.bicep' = {
+  name: 'acr-pull-runtime'
+  scope: resourceGroup(acrResourceGroup)
+  params: { registryName: acrName, principalId: runtimeIdentity.properties.principalId }
+  dependsOn: [registry]
 }
 
 module foundryRoles 'modules/foundry-role.bicep' = [for account in foundryAccounts: {
@@ -105,8 +123,9 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   }
 }
 
-resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = {
-  name: '${namePrefix}-pg-${suffix}'
+// A dedicated server only when no shared one is named; a shared server's settings are never changed.
+resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = if (!sharedPostgres) {
+  name: pgName
   location: location
   sku: { name: 'Standard_B1ms', tier: 'Burstable' }
   properties: {
@@ -119,26 +138,30 @@ resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' = {
   }
 }
 
-resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2022-12-01' = {
-  parent: postgres
-  name: databaseName
-  properties: { charset: 'UTF8', collation: 'en_US.utf8' }
-}
-
 // Container Apps (consumption) has no fixed outbound address; this rule admits Azure services only.
 // For a private setup, use VNet integration and a private endpoint instead (see docs).
-resource allowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2022-12-01' = {
+resource allowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2022-12-01' = if (!sharedPostgres) {
   parent: postgres
   name: 'AllowAzureServices'
   properties: { startIpAddress: '0.0.0.0', endIpAddress: '0.0.0.0' }
 }
 
-// The runtime identity is the server's Entra administrator so it can run migrations. To narrow it,
-// create a dedicated role with pgaadauth_create_principal and make the runtime identity that role.
-module postgresAdmin 'modules/postgres-admin.bicep' = {
+// The Gateway's own database, on the dedicated or the shared server.
+module database 'modules/postgres-database.bicep' = {
+  name: 'postgres-database'
+  scope: resourceGroup(pgResourceGroup)
+  params: { serverName: pgName, databaseName: databaseName }
+  dependsOn: [postgres]
+}
+
+// Dedicated server: the runtime identity is its Entra administrator so it can run migrations.
+// Shared server: only when asked (postgresRegisterEntraAdmin); otherwise an existing administrator
+// creates a role limited to the Gateway database (docs/online-deployment.md).
+module postgresAdmin 'modules/postgres-admin.bicep' = if (!sharedPostgres || postgresRegisterEntraAdmin) {
   name: 'postgres-entra-admin'
+  scope: resourceGroup(pgResourceGroup)
   params: {
-    serverName: postgres.name
+    serverName: pgName
     principalId: runtimeIdentity.properties.principalId
     principalName: runtimeIdentity.name
     tenantId: tenantId
@@ -162,7 +185,7 @@ var gatewayConfig = union(gatewaySettings, {
   publicOrigin: publicOrigin
   port: 8080
   identity: { inferenceClientId: inferenceIdentity.properties.clientId, ledgerClientId: runtimeIdentity.properties.clientId }
-  databaseUrl: 'postgresql://${runtimeIdentity.name}@${postgres.properties.fullyQualifiedDomainName}:5432/${databaseName}?sslmode=require'
+  databaseUrl: 'postgresql://${runtimeIdentity.name}@${pgHost}:5432/${databaseName}?sslmode=require'
 })
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
@@ -176,7 +199,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
     managedEnvironmentId: containerEnv.id
     configuration: {
       ingress: { external: true, targetPort: 8080, transport: 'auto', allowInsecure: false }
-      registries: [{ server: registry.properties.loginServer, identity: runtimeIdentity.id }]
+      registries: [{ server: acrLoginServer, identity: runtimeIdentity.id }]
       secrets: [
         // Not secret (identities are referenced by client ID, the database URL has no password), kept
         // as a secret so the JSON is not shown in revision listings.
@@ -228,8 +251,9 @@ resource auth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = if (deployA
 }
 
 output gatewayUrl string = publicOrigin
-output registryLoginServer string = registry.properties.loginServer
+output registryLoginServer string = acrLoginServer
 output inferenceIdentityClientId string = inferenceIdentity.properties.clientId
 output runtimeIdentityClientId string = runtimeIdentity.properties.clientId
-output postgresHost string = postgres.properties.fullyQualifiedDomainName
+output postgresHost string = pgHost
+output postgresRole string = runtimeIdentity.name
 output keyVaultName string = vault.name

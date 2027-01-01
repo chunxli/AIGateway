@@ -9,3 +9,4 @@ config/*.local.json
 .local/
 *.log
 *.tsbuildinfo
+infra/*.private.json

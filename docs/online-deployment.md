@@ -59,15 +59,44 @@ In the portal (App registrations > AI Gateway):
 6. For each server workload identity that should call the API, assign `Gateway.Invoke`
    (`az rest` against Microsoft Graph `appRoleAssignedTo`).
 
+## Using existing shared resources
+
+Instead of a dedicated PostgreSQL server and registry, the template can use ones you already have
+(for example shared by several apps in one subscription):
+
+| Parameter | Effect |
+| --- | --- |
+| `postgresServerName`, `postgresResourceGroup` | Adds only the `aigw` database to that server. Its authentication, firewall and other databases are not changed. |
+| `postgresRegisterEntraAdmin` | Off by default. On a shared server an Entra administrator can reach every app's database, so prefer the dedicated role below. |
+| `registryName`, `registryResourceGroup` | Pushes go to that registry (repository `ai-gateway`); the runtime identity gets AcrPull on it, nothing more. |
+
+Requirements on a shared server: Entra authentication enabled, and a firewall rule that admits Azure
+services (or VNet access from the Container Apps environment).
+
+**Dedicated database role (shared server).** After phase 1 and before phase 2, an existing Entra
+administrator of the server creates a role for the runtime identity and gives it the Gateway
+database only. From Azure Cloud Shell (already admitted by the Azure-services firewall rule):
+
+```bash
+export PGHOST=<server>.postgres.database.azure.com PGUSER=<your admin sign-in name> PGSSLMODE=require
+export PGPASSWORD=$(az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv)
+psql -d postgres -c "select * from pgaadauth_create_principal('<prefix>-id-runtime', false, false);"
+psql -d postgres -c 'ALTER DATABASE aigw OWNER TO "<prefix>-id-runtime";'
+psql -d postgres -c 'REVOKE CONNECT ON DATABASE aigw FROM PUBLIC;'
+```
+
+The role name must equal the managed identity's name (template output `postgresRole`). As owner of
+`aigw` the identity can run the Gateway's migrations there and has no rights on other databases.
+
 ## 2. Phase 1: infrastructure
 
-Copy `infra/main.parameters.example.json` to a private file (do not commit it), set `namePrefix`,
+Copy `infra/main.parameters.example.json` to `infra/main.parameters.private.json` (git-ignored), set `namePrefix`,
 `portalClientId`, `foundryAccounts`, and `gatewaySettings` from `config/gateway.online.example.json`
 adapted to your apps and models. Keep `deployApp` false.
 
 ```powershell
 az group create -n rg-aigw -l <region>
-az deployment group create -g rg-aigw -f infra/main.bicep -p "@main.parameters.private.json" -p portalClientSecret=<secret>
+az deployment group create -g rg-aigw -f infra/main.bicep -p "@infra/main.parameters.private.json" -p portalClientSecret=<secret>
 ```
 
 ## 3. Build and push the image
