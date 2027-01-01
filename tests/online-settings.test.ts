@@ -63,3 +63,21 @@ describe('online settings store', () => {
     expect(onlineConnectionSchema.parse({ id: 'home', label: 'Home', kind: 'managed-identity', tenantId: '11111111-0000-0000-0000-000000000000' }).kind).toBe('managed-identity');
   });
 });
+
+describe('models derived from discovered deployments', () => {
+  const account = (kind: string) => ({
+    id: '/subscriptions/s/resourceGroups/g/providers/Microsoft.CognitiveServices/accounts/acct', name: 'acct', subscriptionId: 's', connectionId: 'me', resourceGroup: 'g',
+    location: 'eastus', kind, sku: 'S0', endpoint: null, subdomain: 'acct-sub', state: 'Succeeded', source: 'subscription' as const, deploymentsError: null,
+    deployments: [{ name: 'gpt-5.2', model: 'gpt-5.2', version: '1', format: 'OpenAI', sku: 'GlobalStandard', capacity: 10, state: 'Succeeded', versionUpgrade: null, configured: [] },
+      { name: 'claude-x', model: 'claude-x', version: '1', format: 'Anthropic', sku: 'GlobalStandard', capacity: 10, state: 'Succeeded', versionUpgrade: null, configured: [] }],
+  });
+  it('uses openai.azure.com and the Azure OpenAI scope for classic Azure OpenAI accounts', async () => {
+    const { deriveModel, AZURE_OPENAI_SCOPE } = await import('../src/model-registry.ts');
+    const classic = { account: () => account('OpenAI') };
+    const m = deriveModel(classic, { accountId: 'a', deployment: 'gpt-5.2' }, []);
+    expect(m).toMatchObject({ endpoint: 'https://acct-sub.openai.azure.com/openai/v1/responses', scope: AZURE_OPENAI_SCOPE, protocol: 'responses', connection: 'me' });
+    expect(() => deriveModel(classic, { accountId: 'a', deployment: 'claude-x' }, [])).toThrow('do not serve the Messages API');
+    const services = deriveModel({ account: () => account('AIServices') }, { accountId: 'a', deployment: 'gpt-5.2' }, []);
+    expect(services).toMatchObject({ endpoint: 'https://acct-sub.services.ai.azure.com/openai/v1/responses', scope: 'https://ai.azure.com/.default' });
+  });
+});

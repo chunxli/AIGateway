@@ -50,13 +50,15 @@ export const configSchema = z.object({
       ctx.addIssue({ code: 'custom', message: 'Endpoint must not contain credentials, query, or fragment' });
     if (c.mode === 'mock' && (u.protocol !== 'http:' || u.hostname !== '127.0.0.1'))
       ctx.addIssue({ code: 'custom', message: 'Mock endpoints must use HTTP on 127.0.0.1' });
-    if (c.mode === 'azure' && (u.protocol !== 'https:' || !u.hostname.endsWith('.services.ai.azure.com')))
-      ctx.addIssue({ code: 'custom', message: 'Azure endpoints must use HTTPS on services.ai.azure.com' });
+    if (c.mode === 'azure' && (u.protocol !== 'https:' || !isFoundryHost(u.hostname)))
+      ctx.addIssue({ code: 'custom', message: 'Azure endpoints must use HTTPS on services.ai.azure.com or openai.azure.com' });
     if (!u.pathname.endsWith(`/v1/${m.protocol}`))
       ctx.addIssue({ code: 'custom', message: 'Endpoint path must match its native protocol' });
   }
 });
 export type Model = z.infer<typeof modelSchema>;
+/** Foundry (AI Services) and classic Azure OpenAI endpoint hosts. */
+export const isFoundryHost = (host: string) => host.endsWith('.services.ai.azure.com') || host.endsWith('.openai.azure.com');
 export type Config = z.infer<typeof configSchema>;
 // Claude models whose thinking blocks are bound to the prompt prefix. The one list for the whole
 // Gateway: thinking compatibility and the default capabilities of Portal-added models both use it.

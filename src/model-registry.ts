@@ -7,6 +7,9 @@ import type { InventoryService } from './inventory.ts';
 
 const fileSchema = z.object({ models: z.array(modelSchema) }).strict();
 
+/** Entra scope of classic Azure OpenAI endpoints (openai.azure.com). */
+export const AZURE_OPENAI_SCOPE = 'https://cognitiveservices.azure.com/.default';
+
 /** Optional choices when adding a discovered deployment as a Gateway model. */
 export const deploymentModelInput = z.object({
   accountId: z.string(), deployment: z.string(),
@@ -32,9 +35,16 @@ export function deriveModel(inventory: Pick<InventoryService, 'account'>, p: z.i
   if (!protocol) throw new GatewayError(400, 'protocol_required', 'Cannot infer the API for this model format; choose messages or responses.');
   const id = p.id ?? d.name;
   if (takenIds.includes(id)) throw new GatewayError(409, 'model_id_exists', `Platform model ID "${id}" is already used; choose another.`);
+  // Classic Azure OpenAI accounts (kind OpenAI) are served on openai.azure.com, with the Azure OpenAI
+  // token scope, and only speak the OpenAI APIs.
+  const classic = account.kind === 'OpenAI';
+  if (classic && protocol === 'messages') throw new GatewayError(400, 'protocol_unsupported', 'Classic Azure OpenAI accounts do not serve the Messages API.');
   return modelSchema.parse({
     id, baseModel, version: d.version, protocol, resource: account.name, deployment: d.name,
-    endpoint: `https://${account.subdomain}.services.ai.azure.com/${protocol === 'messages' ? 'anthropic' : 'openai'}/v1/${protocol}`,
+    endpoint: classic
+      ? `https://${account.subdomain}.openai.azure.com/openai/v1/responses`
+      : `https://${account.subdomain}.services.ai.azure.com/${protocol === 'messages' ? 'anthropic' : 'openai'}/v1/${protocol}`,
+    ...(classic ? { scope: AZURE_OPENAI_SCOPE } : {}),
     capabilities: p.capabilities ?? { tools: true, vision: null, reasoning: protocol === 'messages' && isPreservedThinkingModel(baseModel) ? true : null },
     limits: p.limits ?? { input: null, output: null }, stateful: false,
     ...(account.connectionId !== 'default' ? { connection: account.connectionId } : {}),

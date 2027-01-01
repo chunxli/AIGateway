@@ -1,7 +1,7 @@
 import { ClientAssertionCredential, ManagedIdentityCredential, type ClientAssertionCredentialOptions } from '@azure/identity';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { modelSchema, type Config, type Model } from './config.ts';
+import { isFoundryHost, modelSchema, type Config, type Model } from './config.ts';
 import { createGateway, type Authenticator, type GatewayOptions } from './gateway.ts';
 import { GatewayError } from './providers.ts';
 import { SingleFlight } from './single-flight.ts';
@@ -82,8 +82,8 @@ export function checkModels(models: readonly Model[], options: { allowLocalUpstr
     const u = new URL(m.endpoint);
     if (u.username || u.password || u.search || u.hash) throw new Error(`Model "${m.id}": endpoint must not contain credentials, query or fragment`);
     const local = options.allowLocalUpstream && u.protocol === 'http:' && u.hostname === '127.0.0.1';
-    if (m.provider === 'foundry' && !local && (u.protocol !== 'https:' || !u.hostname.endsWith('.services.ai.azure.com')))
-      throw new Error(`Model "${m.id}": Foundry endpoints must use HTTPS on services.ai.azure.com`);
+    if (m.provider === 'foundry' && !local && (u.protocol !== 'https:' || !isFoundryHost(u.hostname)))
+      throw new Error(`Model "${m.id}": Foundry endpoints must use HTTPS on services.ai.azure.com or openai.azure.com`);
   }
 }
 
