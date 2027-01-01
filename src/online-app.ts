@@ -6,7 +6,7 @@ import { createGateway, type Authenticator, type GatewayOptions } from './gatewa
 import { GatewayError } from './providers.ts';
 import { SingleFlight } from './single-flight.ts';
 import { TrustedIssuers, issuersSchema, type TrustedIssuer } from './auth/issuers.ts';
-import { OnlineSettings, type OnlineConnection, type Section, type SettingsSnapshot } from './online-settings.ts';
+import { OnlineSettings, SECTIONS, type OnlineConnection, type Section, type SettingsSnapshot } from './online-settings.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
 import { AppUsagePolicy } from './usage-policy.ts';
@@ -248,10 +248,11 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
   // Request bodies of end users are not stored online.
   const capture = new CaptureStore();
   capture.settings = { ...capture.settings, enabled: false };
+  const admin = online.portal.enabled ? builtInAuthAdmin(online.portal.adminRole, online.portal.adminObjectIds) : undefined;
   const app = createGateway({
     config, ledger: deps.ledger, authenticator: issuers,
     authorization: async (model: Model, signal: AbortSignal) => `Bearer ${await connectionToken(model.connection, model.scope, signal)}`,
-    network: { kind: 'online', publicOrigin: online.publicOrigin, ...(online.portal.enabled ? { portalAuthenticator: builtInAuthAdmin(online.portal.adminRole, online.portal.adminObjectIds) } : {}) },
+    network: { kind: 'online', publicOrigin: online.publicOrigin, routes: ADMIN_ROUTES, ...(admin ? { portalAuthenticator: admin } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),
     capture, databaseKind: 'postgresql', policy,
@@ -269,5 +270,42 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     ...(deps.adapters ? { adapters: deps.adapters } : {}),
     ...deps.extra,
   });
+  if (admin) registerAdminRoutes(app, settings, admin, online);
   return { app, config, issuers, policy, settings, connectionToken };
+}
+
+/** Administration API of the online Portal; the request hook admits only administrators, same-origin. */
+const ADMIN_ROUTES = [
+  'GET /portal/api/online/settings', 'POST /portal/api/online/settings/:section', 'GET /portal/api/online/audit',
+] as const;
+
+/** Which entries were added, removed or changed, by ID: the audit summary, never the values. */
+function describeChange(before: readonly { id?: string; appId?: string }[], after: readonly { id?: string; appId?: string }[]): string {
+  const key = (x: { id?: string; appId?: string }) => x.id ?? x.appId ?? '?';
+  const was = new Map(before.map(x => [key(x), JSON.stringify(x)]));
+  const now = new Map(after.map(x => [key(x), JSON.stringify(x)]));
+  const added = [...now.keys()].filter(k => !was.has(k));
+  const removed = [...was.keys()].filter(k => !now.has(k));
+  const changed = [...now.keys()].filter(k => was.has(k) && was.get(k) !== now.get(k));
+  return [added.length && `added ${added.join(', ')}`, removed.length && `removed ${removed.join(', ')}`, changed.length && `changed ${changed.join(', ')}`].filter(Boolean).join('; ') || 'no change';
+}
+
+function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: OnlineSettings, admin: Authenticator, online: OnlineConfig): void {
+  app.get('/portal/api/online/settings', async () => ({
+    ...settings.snapshot(),
+    // For setting up federated connections: the federated credential trusts this identity.
+    identity: { inferenceClientId: online.identity.inferenceClientId },
+  }));
+  app.post('/portal/api/online/settings/:section', async request => {
+    const section = String((request.params as { section?: unknown }).section);
+    if (!(SECTIONS as readonly string[]).includes(section)) throw new GatewayError(404, 'not_found', 'Unknown settings section');
+    const body = request.body && typeof request.body === 'object' ? request.body as { value?: unknown; version?: unknown } : {};
+    if (typeof body.version !== 'number' || !Number.isSafeInteger(body.version)) throw new GatewayError(400, 'invalid_request', 'version is required');
+    const who = await admin.authenticate(request.headers);
+    const before = settings.snapshot()[section as Section] as { id?: string; appId?: string }[];
+    const after = Array.isArray(body.value) ? body.value as { id?: string; appId?: string }[] : [];
+    const snapshot = await settings.update(section as Section, body.value, body.version, who, describeChange(before, after));
+    return { ...snapshot, identity: { inferenceClientId: online.identity.inferenceClientId } };
+  });
+  app.get('/portal/api/online/audit', async () => ({ entries: await settings.audit() }));
 }

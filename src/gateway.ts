@@ -37,7 +37,11 @@ export interface Authenticator { authenticate(headers: Record<string, unknown>, 
  * by the configured authenticator, and the Portal (when enabled) accepts only its public origin and
  * the administrator identity from `portalAuthenticator`.
  */
-export interface OnlineNetwork { kind: 'online'; publicOrigin: string; portalAuthenticator?: Authenticator }
+export interface OnlineNetwork {
+  kind: 'online'; publicOrigin: string; portalAuthenticator?: Authenticator;
+  /** Additional "METHOD /route" pairs served online, registered by the online assembly. */
+  routes?: readonly string[];
+}
 export function devAuthenticator(secret: string): Authenticator {
   const client = clientKey(secret);
   return { async authenticate(headers, options) {
@@ -190,7 +194,8 @@ export function createGateway(options: GatewayOptions) {
     if (online) {
       // Only routes that make sense for a shared deployment exist online; local features that write
       // local files, start interactive sign-ins or store request bodies are never reachable.
-      if (!ONLINE_ROUTES.has(`${request.method} ${path}`)) throw new GatewayError(404, 'not_found', 'Not found');
+      const key = `${request.method} ${path}`;
+      if (!ONLINE_ROUTES.has(key) && !online.routes?.includes(key)) throw new GatewayError(404, 'not_found', 'Not found');
       // Liveness and readiness probes: no credentials, no details in the answer.
       if (path === '/healthz' || path === '/readyz') return;
     }

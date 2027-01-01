@@ -356,4 +356,34 @@ describe('online Gateway', () => {
       await expect(settings.update('models', [{ ...snap.models[0]!, endpoint: 'https://evil.example/v1/messages' }], snap.versions.models, 'admin:a', 'x')).rejects.toMatchObject({ status: 400 });
     });
   });
+
+  describe('Portal administration API', () => {
+    const ADMIN = 'aaaaaaaa-0000-0000-0000-000000000001', OTHER = 'bbbbbbbb-0000-0000-0000-000000000002';
+    const as = (oid: string, extra: Record<string, string> = {}) => ({ 'x-ms-client-principal': principal(['Gateway.Admin'], oid), 'x-ms-client-principal-idp': 'aad', ...extra });
+    const portal = { enabled: true, adminRole: 'Gateway.Admin', adminObjectIds: [ADMIN] };
+
+    it('admits only the listed administrator, even among holders of the admin role', async () => {
+      const { call } = await setup({ portal });
+      expect((await call('GET', '/portal/api/online/settings', as(ADMIN))).statusCode).toBe(200);
+      expect((await call('GET', '/portal/api/online/settings', as(OTHER))).statusCode).toBe(403);
+      expect((await call('GET', '/portal/api/status', as(OTHER))).statusCode).toBe(403);
+      expect((await call('GET', '/portal/api/online/settings', { authorization: `Bearer ${appToken()}` })).statusCode).toBe(401);
+    });
+
+    it('edits a section with its version, same-origin only, and audits who changed which entries', async () => {
+      const { call } = await setup({ portal });
+      const current = (await call('GET', '/portal/api/online/settings', as(ADMIN))).json();
+      const models = [...current.models, { ...current.models[1], id: 'gpt-portal' }];
+      expect((await call('POST', '/portal/api/online/settings/models', as(ADMIN), { value: models, version: current.versions.models })).statusCode).toBe(403);
+      const saved = await call('POST', '/portal/api/online/settings/models', as(ADMIN, { origin: ORIGIN }), { value: models, version: current.versions.models });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json().versions.models).toBe(current.versions.models + 1);
+      const stale = await call('POST', '/portal/api/online/settings/models', as(ADMIN, { origin: ORIGIN }), { value: current.models, version: current.versions.models });
+      expect(stale.statusCode).toBe(409);
+      expect((await call('POST', '/portal/api/online/settings/secrets', as(ADMIN, { origin: ORIGIN }), { value: [], version: 1 })).statusCode).toBe(404);
+      const audit = (await call('GET', '/portal/api/online/audit', as(ADMIN))).json().entries;
+      expect(audit).toMatchObject([{ admin: `admin:${ADMIN}`, action: 'update_models', target: 'models', summary: 'added gpt-portal' }]);
+      expect((await call('POST', '/v1/responses', { authorization: `Bearer ${appToken()}` }, { model: 'gpt-portal', input: 'x' })).statusCode).toBe(200);
+    });
+  });
 });
