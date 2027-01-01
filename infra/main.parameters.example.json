@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "namePrefix": { "value": "aigw" },
+    "deployApp": { "value": false },
+    "containerImage": { "value": "" },
+    "portalClientId": { "value": "00000000-0000-0000-0000-000000000000" },
+    "foundryAccounts": { "value": [ { "name": "my-foundry", "resourceGroup": "rg-foundry" } ] },
+    "gatewaySettings": { "value": { "issuers": [], "models": [] } }
+  }
+}

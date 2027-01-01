@@ -2,16 +2,36 @@
 
 ## Supported use
 
-AI Gateway is currently meant for **local, single-user use** on your own machine:
+There are two ways to run AI Gateway, with different security models.
+
+**Local Gateway** (`src/main.ts`, default): single user on your own machine.
 
 - The Gateway and Portal listen on `127.0.0.1` only and require a random local key
   (stored with Windows DPAPI, or a private file on POSIX).
-- Online deployment with Entra ID authorization for both the Portal and the inference
-  API (Phase 2) is **not finished**. Do not bind it to a public or shared network
-  interface, publish its container port, or put it behind a reverse proxy.
+- Do not bind the local Gateway to a public or shared interface, publish its container
+  port, or put it behind a reverse proxy; use the online Gateway for that.
 - Upstream calls use your own Azure sign-in (browser or Azure CLI). Tokens are held by
   the Azure Identity libraries; persisted browser logins are opt-in and encrypted with
   Windows DPAPI.
+
+**Online Gateway** (`src/online.ts`, Azure Container Apps, see
+[online deployment](docs/online-deployment.md)):
+
+- Callers present bearer tokens from configured trusted issuers, verified against the
+  issuer's JWKS (ES256/RS256 only, issuer, audience, lifetime cap, subject), or Entra
+  tokens with required app roles. Apps never embed a Gateway key; their backends issue
+  short-lived tokens ([token contract](docs/mobile-token-contract.md)).
+- Upstream and database access use user-assigned managed identities; there are no keys
+  or passwords in the configuration.
+- Per-app model allow-lists, rate limits and daily budgets bound the damage of a leaked
+  token.
+- Only an allow-list of routes exists online. Local features that write local files,
+  start interactive sign-ins or store request bodies are not reachable, and request
+  capture is off.
+- The Portal is read-only and opens only for Container Apps built-in authentication
+  principals with the `Gateway.Admin` app role, on the exact public origin. Enable the
+  Portal only together with that authentication (the template does).
+- Not yet verified on Azure: see the checklist in the deployment guide.
 
 ## Data stored locally
 

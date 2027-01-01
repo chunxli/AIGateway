@@ -219,4 +219,16 @@ describe('online Gateway', () => {
       })).toThrow('reserved');
     });
   });
+
+  it('keeps config/gateway.online.example.json valid once the deployment adds the derived fields', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const settings = JSON.parse(await readFile('config/gateway.online.example.json', 'utf8')) as Record<string, unknown>;
+    // What infra/main.bicep adds: public origin, identities and the passwordless database URL.
+    const config = onlineConfigSchema.parse({ ...settings, publicOrigin: ORIGIN, port: 8080,
+      identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001', ledgerClientId: '00000000-0000-0000-0000-000000000002' },
+      databaseUrl: 'postgresql://aigw-id-runtime@aigw-pg.postgres.database.azure.com:5432/aigw?sslmode=require' });
+    expect(config.issuers.map(i => i.kind)).toEqual(['app', 'entra']);
+    const { gatewayConfig } = await import('../src/online-app.ts');
+    expect(gatewayConfig(config).models.map(m => m.provider)).toEqual(['foundry', 'foundry']);
+  });
 });

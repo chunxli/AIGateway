@@ -1,0 +1,133 @@
+# Online deployment (Azure Container Apps)
+
+The online Gateway is one shared endpoint for your apps. It runs the same request pipeline as the
+local Gateway (native Messages and Responses, streaming, usage and cost observation) with:
+
+- **Upstream:** a user-assigned managed identity (UAMI) calls Foundry. No keys, no CLI or browser login.
+- **Callers:** bearer tokens from configured *trusted issuers*:
+  - `app`: a mobile or web app whose backend signs short-lived user tokens
+    (see [mobile token contract](mobile-token-contract.md));
+  - `entra`: Entra ID tokens for server workloads, including their managed identities, with required
+    app roles.
+- **Limits:** per app allowed models, requests per minute (per app and per user) and daily token/USD
+  budgets (per app and per user).
+- **Ledger:** Azure Database for PostgreSQL flexible server, Entra authentication only.
+- **Portal:** read-only administration behind Container Apps built-in authentication (Entra), for
+  users with the `Gateway.Admin` app role.
+
+Nothing in this repository deploys to Azure. The steps below create billable resources.
+
+## What the template creates
+
+`infra/main.bicep`, in one resource group:
+
+| Resource | Purpose |
+| --- | --- |
+| UAMI `<prefix>-id-inference` | Foundry data plane only; gets `foundryRoleDefinitionId` on each account in `foundryAccounts` |
+| UAMI `<prefix>-id-runtime` | Pulls the image (AcrPull) and is the PostgreSQL Entra administrator (runs migrations) |
+| Container registry (Basic, admin user disabled) | The Gateway image |
+| Container Apps environment + Log Analytics | Runtime and logs (stdout, metadata only) |
+| Container App `<prefix>-gateway` | External HTTPS ingress, port 8080, probes `/healthz` and `/readyz`, built-in authentication |
+| PostgreSQL flexible server 16 (B1ms) | Ledger and daily usage counters; password login disabled |
+| Key Vault (RBAC) | Reserved for future non-Foundry provider keys; empty |
+
+The Gateway configuration is assembled by the template from `gatewaySettings` (issuers, models,
+portal) plus derived values: the public origin, both identities' client IDs and a database URL that
+carries no password. It reaches the app as the `GATEWAY_CONFIG_JSON` secret.
+
+## 1. Entra app registration (once)
+
+One app registration serves the Portal sign-in and, optionally, the audience for `entra` callers.
+
+```powershell
+$app = az ad app create --display-name "AI Gateway" --sign-in-audience AzureADMyOrg | ConvertFrom-Json
+az ad sp create --id $app.appId | Out-Null
+az ad app update --id $app.appId --identifier-uris "api://$($app.appId)"
+```
+
+In the portal (App registrations > AI Gateway):
+
+1. **App roles:** create `Gateway.Admin` (allowed member types: Users/Groups) and, for server
+   callers, `Gateway.Invoke` (Applications).
+2. **Authentication:** add a Web platform with redirect URI
+   `https://<prefix>-gateway.<environment-domain>/.auth/login/aad/callback` (known after phase 1;
+   the domain is in the template output `gatewayUrl`).
+3. **Certificates & secrets:** create a client secret for the built-in authentication; pass it as
+   `portalClientSecret`. It is only used for the Portal sign-in.
+4. **Manifest:** set `"requestedAccessTokenVersion": 2` so `entra` caller tokens use the v2 issuer.
+5. **Enterprise applications > AI Gateway > Users and groups:** assign `Gateway.Admin` to administrators.
+6. For each server workload identity that should call the API, assign `Gateway.Invoke`
+   (`az rest` against Microsoft Graph `appRoleAssignedTo`).
+
+## 2. Phase 1: infrastructure
+
+Copy `infra/main.parameters.example.json` to a private file (do not commit it), set `namePrefix`,
+`portalClientId`, `foundryAccounts`, and `gatewaySettings` from `config/gateway.online.example.json`
+adapted to your apps and models. Keep `deployApp` false.
+
+```powershell
+az group create -n rg-aigw -l <region>
+az deployment group create -g rg-aigw -f infra/main.bicep -p "@main.parameters.private.json" -p portalClientSecret=<secret>
+```
+
+## 3. Build and push the image
+
+```powershell
+az acr login -n <registryLoginServer without .azurecr.io>
+docker build --target online -t <registryLoginServer>/ai-gateway:online-<version> .
+docker push <registryLoginServer>/ai-gateway:online-<version>
+```
+
+(Or `az acr build --target online -t ai-gateway:online-<version> -r <registry> .`)
+
+## 4. Phase 2: the Gateway app
+
+Deploy again with `deployApp=true` and `containerImage=<registryLoginServer>/ai-gateway:online-<version>`.
+The app starts, runs migrations as the runtime identity and becomes ready when `/readyz` answers.
+To update, push a new tag and deploy again with the new `containerImage`.
+
+## Verify after deployment
+
+These could not be checked without Azure; confirm them once:
+
+- [ ] `GET <gatewayUrl>/healthz` answers `{"status":"ok"}` and `/readyz` `{"status":"ready"}`.
+- [ ] A Foundry call with an app token succeeds. If the upstream answers 401/403, the inference
+      identity's role is wrong for your Foundry setup: try **Azure AI User**
+      (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) in `foundryRoleDefinitionId`, or assign it on the
+      Foundry project.
+- [ ] **Long streams:** stream a response that runs longer than 5 minutes through the ingress. If
+      Container Apps ends it early, the Gateway's idle timeout is not the cause (it resets on every
+      chunk); lower `maxDurationMs` to match, or review the environment's ingress timeout settings.
+- [ ] `<gatewayUrl>/portal/` redirects to the Entra sign-in and then opens for a `Gateway.Admin`
+      user; a user without the role gets 403.
+- [ ] Logs in Log Analytics (`ContainerAppConsoleLogs_CL`) contain no prompts, tokens or headers.
+
+## Operations
+
+- **Configuration changes** (issuers, models, limits) are deployments, not Portal edits: several
+  replicas cannot share local files. Deploy with updated `gatewaySettings`; a new revision starts.
+- **Scaling:** rate limits are per replica, so with N replicas the effective per-minute limit can be
+  up to N times the configured value. Daily budgets are shared (PostgreSQL) and exact up to requests
+  already in flight.
+- **Narrower database rights:** the runtime identity is the server's Entra administrator so it can
+  migrate. To narrow it, create a dedicated role with `pgaadauth_create_principal`, grant it the
+  ledger tables, and point `databaseUrl` at that role.
+- **Private networking:** the template allows Azure services through the PostgreSQL firewall
+  because consumption environments have no fixed outbound address. For a private setup, use a
+  VNet-integrated environment and a private endpoint for PostgreSQL.
+- **Request bodies are never stored online** (capture is off and not reachable).
+
+## Adding another model provider
+
+The Gateway speaks native Messages and Responses end to end; a provider adapter only decides where
+an attempt goes and how it authenticates (`src/adapters/types.ts`):
+
+1. Implement `ProviderAdapter` (`id`, `protocols`, `target()` returning URL and headers, optional
+   `rejected()` for 401) in `src/adapters/<provider>.ts`.
+2. Pass it to the online assembly: `createOnlineGateway(config, { …, adapters: [myAdapter] })` in `src/online.ts`.
+3. Set `"provider": "<id>"` on its models. Unknown providers or unsupported protocols fail at startup.
+4. Keep its API key in the Key Vault and read it with a managed identity (Key Vault Secrets User),
+   never in the configuration.
+
+A provider with a different wire format needs a translation layer first; that is outside the
+adapter interface by design.

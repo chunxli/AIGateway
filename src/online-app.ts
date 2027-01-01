@@ -9,6 +9,7 @@ import { TrustedIssuers, issuersSchema } from './auth/issuers.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
 import { AppUsagePolicy } from './usage-policy.ts';
+import type { ProviderAdapter } from './adapters/index.ts';
 import { CompatibilitySettings } from './compatibility-settings.ts';
 import type { Database, Ledger } from './db/ledger.ts';
 import type { LedgerSpool } from './db/spool.ts';
@@ -125,6 +126,8 @@ export interface OnlineDependencies {
   prices?: Price[];
   spool?: LedgerSpool;
   logger?: boolean;
+  /** Adapters for non-Foundry providers (see docs/online-deployment.md). */
+  adapters?: ProviderAdapter[];
   /** Test hook: extra gateway options (for example a log stream). */
   extra?: Partial<GatewayOptions>;
   /** Test hook: allow Foundry models on a local http mock upstream. Never set from configuration. */
@@ -161,6 +164,7 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
     },
     ...(deps.prices ? { prices: deps.prices } : {}), ...(deps.spool ? { spool: deps.spool } : {}),
     ...(deps.logger ? { logger: true } : {}),
+    ...(deps.adapters ? { adapters: deps.adapters } : {}),
     ...deps.extra,
   });
   return { app, config, issuers, policy };

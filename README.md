@@ -5,9 +5,11 @@ own Azure AI Foundry deployments (Claude via Anthropic Messages, GPT via OpenAI
 Responses) with native protocol pass-through, plus a local Portal for resource
 inventory, request ledger, estimated and Azure-reported cost, and performance.
 
-> **Status: local, single-user use only.** The Gateway listens on `127.0.0.1` and is
-> protected by a random local key. Online deployment with Entra ID API authorization
-> (Phase 2) is not finished — do not expose it to a network. See [SECURITY.md](SECURITY.md).
+> **Two modes.** The local Gateway listens on `127.0.0.1` with a random local key; do
+> not expose it to a network. The **online Gateway** (Azure Container Apps, managed
+> identities, trusted-issuer tokens for your apps) is described in
+> [online deployment](docs/online-deployment.md); its templates are provided but not yet
+> verified on Azure. See [SECURITY.md](SECURITY.md).
 >
 > This is an independent personal project, not an official Microsoft product. Model calls
 > are billed to **your own** Azure subscription.

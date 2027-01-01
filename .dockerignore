@@ -7,3 +7,4 @@ portal-dist
 config/*.local.json
 tests
 docs
+infra

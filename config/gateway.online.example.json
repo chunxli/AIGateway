@@ -1,0 +1,58 @@
+{
+  "portal": { "enabled": true, "adminRole": "Gateway.Admin" },
+  "timeoutMs": 120000,
+  "maxDurationMs": 1800000,
+  "issuers": [
+    {
+      "kind": "app",
+      "appId": "chat-app",
+      "label": "Chat (iOS / Android)",
+      "issuer": "https://auth.example.com",
+      "jwksUri": "https://auth.example.com/.well-known/jwks.json",
+      "audience": "https://aigw.example.com",
+      "algorithms": ["ES256"],
+      "maxTokenLifetimeSeconds": 900,
+      "allowedModels": ["claude-sonnet"],
+      "limits": { "userRequestsPerMinute": 20, "requestsPerMinute": 600, "userDailyTokens": 200000, "dailyCostUsd": 50 }
+    },
+    {
+      "kind": "entra",
+      "appId": "backend-jobs",
+      "label": "Server-side jobs (managed identity)",
+      "tenantId": "00000000-0000-0000-0000-000000000000",
+      "audience": "api://00000000-0000-0000-0000-000000000000",
+      "requiredRoles": ["Gateway.Invoke"],
+      "limits": { "requestsPerMinute": 120, "dailyCostUsd": 20 }
+    }
+  ],
+  "models": [
+    {
+      "id": "claude-sonnet",
+      "provider": "foundry",
+      "baseModel": "claude-sonnet-5-6",
+      "version": null,
+      "protocol": "messages",
+      "resource": "my-foundry",
+      "deployment": "claude-sonnet-5-6",
+      "endpoint": "https://my-foundry.services.ai.azure.com/anthropic/v1/messages",
+      "scope": "https://ai.azure.com/.default",
+      "capabilities": { "tools": true, "vision": true, "reasoning": true },
+      "limits": { "input": 200000, "output": 32000 },
+      "stateful": false
+    },
+    {
+      "id": "gpt",
+      "provider": "foundry",
+      "baseModel": "gpt-5",
+      "version": null,
+      "protocol": "responses",
+      "resource": "my-foundry",
+      "deployment": "gpt-5",
+      "endpoint": "https://my-foundry.services.ai.azure.com/openai/v1/responses",
+      "scope": "https://ai.azure.com/.default",
+      "capabilities": { "tools": true, "vision": true, "reasoning": true },
+      "limits": { "input": 272000, "output": 32000 },
+      "stateful": false
+    }
+  ]
+}

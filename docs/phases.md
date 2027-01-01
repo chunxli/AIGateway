@@ -4,7 +4,11 @@
    mock upstream, request observation, migrations, client configuration generation,
    and a loopback-only read-only dashboard with an explicitly confirmed test page.
    Delivery is provisional until real VS Code and CLI Agent workflows are verified.
-2. **Online identity:** single-tenant Entra OIDC browser login, API access-token
+2. **Online identity:** *implemented, not yet verified on Azure* (see
+   [online deployment](online-deployment.md)): trusted-issuer tokens for app backends
+   and Entra workloads, managed identities for Foundry and PostgreSQL, per-app limits,
+   read-only Portal behind Container Apps built-in authentication, Bicep templates.
+   Original scope: single-tenant Entra OIDC browser login, API access-token
    signature/issuer/audience/tenant/expiry/scope/role validation, 401/403, user/model
    grants, local connector with system secure storage and reauthentication.
    Separate managed identities for inference, resource reads, billing. Bicep templates
