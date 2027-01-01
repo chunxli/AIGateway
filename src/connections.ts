@@ -1,11 +1,13 @@
 import { AzureCliCredential, InteractiveBrowserCredential, deserializeAuthenticationRecord, serializeAuthenticationRecord, type AuthenticationRecord } from '@azure/identity';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { forgetTokenCache } from './token-cache.ts';
 import { z } from 'zod';
 import type { Config, Model } from './config.ts';
 import { GatewayError } from './providers.ts';
+import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
+import { SingleFlight } from './single-flight.ts';
 
 export const MANAGEMENT_SCOPE = 'https://management.azure.com/.default';
 interface Token { token: string; expiresOnTimestamp: number }
@@ -89,6 +91,8 @@ export class AzureConnections {
   /** Non-fatal configuration problem found at load, shown in the Portal. */
   warning: string | null = null;
   private runtime = new Map<string, Runtime>();
+  private readonly serial = new SerialQueue();
+  private readonly refreshing = new SingleFlight<string, Token | null>();
   private readonly persistence: LoginPersistence;
   /** Opt-in: keep browser logins across restarts. Off by default. */
   persistLogins = false;
@@ -143,7 +147,8 @@ export class AzureConnections {
   }
   list(): ConnectionView[] { return this.all().map(c => ({ ...c, builtin: c.id === 'default', status: { ...this.state(c).status } })); }
 
-  async setDefaultAuth(value: unknown): Promise<ConnectionView[]> {
+  setDefaultAuth(value: unknown): Promise<ConnectionView[]> { return this.serial.run(() => this.setDefaultAuthNow(value)); }
+  private async setDefaultAuthNow(value: unknown): Promise<ConnectionView[]> {
     const parsed = z.object({ auth: z.enum(['browser', 'azure-cli']), confirm: z.literal(true) }).strict().safeParse(value);
     if (!parsed.success) throw new GatewayError(400, 'invalid_connection', 'Choose an authentication method and confirm the identity change.');
     const current = this.get('default');
@@ -155,7 +160,8 @@ export class AzureConnections {
     return this.list();
   }
 
-  async add(value: unknown): Promise<ConnectionView[]> {
+  add(value: unknown): Promise<ConnectionView[]> { return this.serial.run(() => this.addNow(value)); }
+  private async addNow(value: unknown): Promise<ConnectionView[]> {
     const input = z.object({ label: z.string(), tenantId: z.string(), subscriptionId: z.string(), auth: z.string(), loginHint: z.string().optional() }).safeParse(value);
     const base = input.success ? { ...input.data, loginHint: input.data.loginHint?.trim() || undefined } : null;
     const id = base ? `sub-${base.subscriptionId.slice(0, 8)}-${randomUUID().slice(0, 4)}` : '';
@@ -166,7 +172,8 @@ export class AzureConnections {
     await this.save([...this.custom, parsed.data]);
     return this.list();
   }
-  async remove(id: string, inUse: (id: string) => boolean): Promise<ConnectionView[]> {
+  remove(id: string, inUse: (id: string) => boolean): Promise<ConnectionView[]> { return this.serial.run(() => this.removeNow(id, inUse)); }
+  private async removeNow(id: string, inUse: (id: string) => boolean): Promise<ConnectionView[]> {
     if (id === 'default') throw new GatewayError(400, 'connection_builtin', 'The default connection comes from the Gateway configuration and cannot be removed.');
     const c = this.get(id);
     if (inUse(id)) throw new GatewayError(409, 'connection_in_use', 'Gateway models still use this connection. Remove those models first.');
@@ -254,7 +261,8 @@ export class AzureConnections {
     return restored;
   }
   /** Turning it off deletes every saved login; turning it on applies to logins made afterwards. */
-  async setPersistLogins(value: unknown): Promise<ConnectionView[]> {
+  setPersistLogins(value: unknown): Promise<ConnectionView[]> { return this.serial.run(() => this.setPersistLoginsNow(value)); }
+  private async setPersistLoginsNow(value: unknown): Promise<ConnectionView[]> {
     const parsed = z.object({ enabled: z.boolean(), confirm: z.literal(true).optional() }).strict().safeParse(value);
     if (!parsed.success) throw new GatewayError(400, 'invalid_setting', 'enabled must be true or false.');
     if (parsed.data.enabled && !this.persistence.available) throw new GatewayError(400, 'persistence_unavailable', 'Keeping logins across restarts needs Windows DPAPI and is not available here.');
@@ -355,7 +363,8 @@ export class AzureConnections {
     return this.discoveryView();
   }
   /** Adds the chosen discovered subscriptions as browser connections already signed in with that account. */
-  async discoverAdd(value: unknown): Promise<{ connections: ConnectionView[]; added: string[] }> {
+  discoverAdd(value: unknown): Promise<{ connections: ConnectionView[]; added: string[] }> { return this.serial.run(() => this.discoverAddNow(value)); }
+  private async discoverAddNow(value: unknown): Promise<{ connections: ConnectionView[]; added: string[] }> {
     const parsed = z.object({ subscriptionIds: z.array(z.guid()).min(1).max(50) }).strict().safeParse(value);
     if (!parsed.success) throw new GatewayError(400, 'invalid_subscriptions', 'Choose at least one subscription.');
     const d = this.discovery;
@@ -399,10 +408,15 @@ export class AzureConnections {
     if (!r.credential) throw new GatewayError(401, 'connection_login_required', `Azure connection "${c.label}" is not signed in. Sign in from the Portal resource inventory page.`);
     const saved = r.cache.get(scope);
     if (saved && saved.expiresOnTimestamp - Date.now() > 60_000) return saved.token;
+    const credential = r.credential;
     try {
-      const t = await r.credential.getToken(scope, { abortSignal: signal });
+      // Concurrent requests share one refresh per connection and scope.
+      // Keyed by the credential object too: after a sign-in switch, a request must not join a refresh
+      // still running for the previous identity.
+      const t = await this.refreshing.run(`${id}\n${scope}\n${credentialId(credential)}`, () => credential.getToken(scope, { abortSignal: AbortSignal.timeout(60_000) }), signal);
       if (!t?.token) throw new Error('Missing access token');
-      r.cache.set(scope, t);
+      // A sign-in switch during the refresh must not cache the previous identity's token.
+      if (r.credential === credential) r.cache.set(scope, t);
       if (r.status.state === 'failed') r.status = c.auth === 'azure-cli' ? { state: 'cli' } : { state: 'connected' };
       return t.token;
     } catch (error) {
@@ -423,8 +437,7 @@ export class AzureConnections {
   }
 
   private async save(next: ConnectionConfig[], defaultOverride: z.infer<typeof defaultOverrideSchema> | null = this.defaultOverride ?? null, persistLogins = this.persistLogins): Promise<void> {
-    const temp = `${this.path}.tmp`;
-    try { await writeFile(temp, JSON.stringify({ connections: next, defaultOverride: defaultOverride ?? undefined, persistLogins: persistLogins || undefined }, null, 2), { mode: 0o600 }); await rename(temp, this.path); }
+    try { await writeFileAtomic(this.path, JSON.stringify({ connections: next, defaultOverride: defaultOverride ?? undefined, persistLogins: persistLogins || undefined }, null, 2)); }
     catch { throw new GatewayError(503, 'connection_persistence_failed', 'Could not save Azure connections; nothing was changed.'); }
     this.custom = next;
     this.defaultOverride = defaultOverride ?? undefined;
@@ -456,4 +469,11 @@ function tenantError(error: unknown): string {
     return `该租户需要额外验证（MFA 或条件访问）${code ? `，${code}` : ''}：点击“登录此租户”单独登录。`;
   if (error instanceof GatewayError) return error.message;
   return code ? `无法访问该租户（${code}）。` : '无法访问该租户。';
+}
+const credentialIds = new WeakMap<object, number>();
+let nextCredentialId = 0;
+function credentialId(credential: object): number {
+  let id = credentialIds.get(credential);
+  if (id === undefined) { id = ++nextCredentialId; credentialIds.set(credential, id); }
+  return id;
 }

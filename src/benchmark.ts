@@ -184,7 +184,6 @@ export class BenchmarkRunner {
 
   // Final numbers come from the ledger so they match what the Portal shows for these attempts.
   private async summarise(run: BenchmarkRun, since: Date): Promise<void> {
-    await new Promise(resolve => setTimeout(resolve, 200));
     let rows: Record<string, unknown>[] = [];
     try { rows = (await this.o.rows(since)).filter(r => run.requestIds.includes(String(r.request_id))); } catch { return; }
     const ok = rows.filter(r => r.status === 'success');

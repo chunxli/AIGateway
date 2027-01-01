@@ -30,12 +30,23 @@ export async function loadPrices(path = process.env.GATEWAY_PRICES ?? 'config/pr
   catch (e) { if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return []; throw e; }
 }
 
+// Per price table: entries for each base model, latest effectiveFrom first (undated last).
+const indexes = new WeakMap<readonly Price[], Map<string, Price[]>>();
+function index(prices: readonly Price[]): Map<string, Price[]> {
+  let byModel = indexes.get(prices);
+  if (!byModel) {
+    byModel = new Map();
+    for (const p of prices) for (const m of p.baseModels) { const list = byModel.get(m); if (list) list.push(p); else byModel.set(m, [p]); }
+    // Stable sort keeps file order among entries with the same date, as before.
+    for (const list of byModel.values()) list.sort((a, b) => (b.effectiveFrom ?? '').localeCompare(a.effectiveFrom ?? ''));
+    indexes.set(prices, byModel);
+  }
+  return byModel;
+}
 export function priceFor(prices: readonly Price[], baseModel: string, at: Date): Price | null {
   const day = at.toISOString().slice(0, 10);
-  const candidates = prices.filter(p => p.baseModels.includes(baseModel) && (p.effectiveFrom === null || p.effectiveFrom <= day));
-  // Latest dated entry wins; an undated entry is only a fallback.
-  candidates.sort((a, b) => (b.effectiveFrom ?? '').localeCompare(a.effectiveFrom ?? ''));
-  return candidates[0] ?? null;
+  // Latest dated entry in effect wins; an undated entry is only a fallback.
+  return index(prices).get(baseModel)?.find(p => p.effectiveFrom === null || p.effectiveFrom <= day) ?? null;
 }
 
 export interface CostEstimate {

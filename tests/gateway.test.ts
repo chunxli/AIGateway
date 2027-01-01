@@ -248,6 +248,35 @@ it('handles timeout and client cancellation distinctly', async () => {
   await new Promise(resolve => setTimeout(resolve, 80));
   expect(ledger.attempts.map(a => a.status)).toEqual(['timeout', 'cancelled']);
 });
+it('keeps a long stream alive while chunks keep arriving, within the total cap', async () => {
+  const { post, ledger } = await setup({ delayMs: 30 }, c => { c.timeoutMs = 150; });
+  const text = await (await post('messages', { model: 'mock-claude', messages: [{}], stream: true })).text();
+  expect(text).toContain('message_stop');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ledger.attempts[0]).toMatchObject({ status: 'success' });
+  expect(ledger.attempts[0]!.durationMs).toBeGreaterThan(150);
+  expect(Date.parse(ledger.attempts[0]!.createdAt!)).toBeGreaterThan(Date.now() - 60_000);
+  const capped = await setup({ delayMs: 30 }, c => { c.timeoutMs = 150; c.maxDurationMs = 200; });
+  try { await (await capped.post('messages', { model: 'mock-claude', messages: [{}], stream: true })).text(); } catch { /* cut off by the cap */ }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(capped.ledger.attempts[0]).toMatchObject({ status: 'timeout' });
+});
+it('forwards every byte of a stream with an unreadable event, and still observes the rest', async () => {
+  const { post, ledger } = await setup({ scenario: 'malformed' });
+  const response = await post('messages', { model: 'mock-claude', messages: [{}], stream: true });
+  const text = await response.text();
+  expect(text).toContain('data: {not json');
+  expect(text).toContain('message_stop');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  // The unreadable event is skipped; the terminal event and usage are still observed.
+  expect(ledger.attempts[0]).toMatchObject({ status: 'success', errorCode: 'stream_event_unreadable', completeness: 'complete' });
+});
+it('breaks the client stream when upstream ends inside an event', async () => {
+  const { post, ledger } = await setup({ scenario: 'cut' });
+  await expect((async () => (await post('messages', { model: 'mock-claude', messages: [{}], stream: true })).text())()).rejects.toThrow();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ledger.attempts[0]).toMatchObject({ status: 'failed', errorCode: 'upstream_stream_truncated' });
+});
 it('detects truncated SSE instead of recording success', async () => {
   const { post, ledger } = await setup({ scenario: 'truncated' });
   try { await (await post('messages', { model: 'mock-claude', messages: [{}], stream: true })).text(); } catch { /* socket truncation is expected */ }
@@ -331,6 +360,9 @@ it('protects Portal APIs and rejects hostile origins and Host headers', async ()
   expect((await allowed.json()).models).toHaveLength(2);
   expect((await fetch(base + '/portal/api/status', { headers: { authorization: 'Bearer test-local-secret', origin: 'https://evil.example' } })).status).toBe(403);
   expect((await app.inject({ method: 'GET', url: '/portal/api/status', headers: { authorization: 'Bearer test-local-secret', host: `evil.example:${url.port}` } })).statusCode).toBe(403);
+  // Percent-encoded paths route to the same handlers and must get the same Host and origin checks.
+  expect((await app.inject({ method: 'GET', url: '/%70ortal/api/status', headers: { authorization: 'Bearer test-local-secret', host: `evil.example:${url.port}` } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/%70ortal/api/responses', headers: { authorization: 'Bearer test-local-secret', host: `127.0.0.1:${url.port}`, 'content-type': 'application/json' }, payload: JSON.stringify({ model: 'mock-gpt', input: 'x' }) })).statusCode).toBe(403);
   const body = JSON.stringify({ model: 'mock-gpt', input: 'x', stream: true });
   expect((await fetch(base + '/portal/api/responses', { method: 'POST', headers: { authorization: 'Bearer test-local-secret', 'content-type': 'application/json' }, body })).status).toBe(403);
   const response = await fetch(base + '/portal/api/responses', { method: 'POST', headers: { authorization: 'Bearer test-local-secret', 'content-type': 'application/json', origin: base }, body });
@@ -409,4 +441,17 @@ it('counts implicit Responses reasoning conservatively when the reasoning quota 
     if (previous === undefined) delete process.env.ALLOW_REAL_UPSTREAM; else process.env.ALLOW_REAL_UPSTREAM = previous;
     await rm(directory, { recursive: true });
   }
+});
+it('stops gracefully on an authenticated local shutdown request only', async () => {
+  const config = await loadConfig();
+  let stopped = 0;
+  const app = createGateway({ config, ledger: new MemoryLedger(), authenticator: devAuthenticator('test-local-secret'), clientKey: 'aigw-client-key', onShutdown: () => { stopped++; } });
+  closers.push(() => app.close());
+  const host = `127.0.0.1:${config.port}`;
+  expect((await app.inject({ method: 'POST', url: '/admin/shutdown', headers: { host } })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: '/admin/shutdown', headers: { host, authorization: 'Bearer aigw-client-key' } })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: '/admin/shutdown', headers: { host, authorization: 'Bearer test-local-secret', origin: 'http://evil.example' } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/admin/shutdown', headers: { host, authorization: 'Bearer test-local-secret' } })).statusCode).toBe(202);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(stopped).toBe(1);
 });

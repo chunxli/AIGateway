@@ -82,9 +82,15 @@ try {
   timers.push(setInterval(() => { void cleanCaptures().catch(() => {}); }, 3600_000));
   timers.forEach(t => t.unref());
   const secret = await localSecret();
-  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, catalog, authenticator: devAuthenticator(secret), clientKey: clientKey(secret), logger: true });
-  process.once('SIGINT', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
-  process.once('SIGTERM', () => { void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; }); });
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    void stop().catch(() => { console.error('Shutdown failed'); process.exitCode = 1; });
+  };
+  app = createGateway({ config, guard, ledger, compatibilitySettings, prices, databaseKind, spool, maintenance, inventory, connections, registry, costs, capture, overrides, catalog, authenticator: devAuthenticator(secret), clientKey: clientKey(secret), logger: true, onShutdown: shutdown });
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   await app.listen({ host: '127.0.0.1', port: config.port });
   console.log(`AI Gateway local MVP on http://127.0.0.1:${config.port}; upstream=${config.mode}; ledger=${databaseKind === 'pglite-file' ? `PGlite (${dataSetting})` : databaseKind}`);
 } catch {

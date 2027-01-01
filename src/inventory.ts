@@ -1,10 +1,12 @@
-import { appendFile, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Config } from './config.ts';
 import type { Database } from './db/ledger.ts';
 import { object } from './observation.ts';
 import { GatewayError } from './providers.ts';
+import { mapLimit } from './map-limit.ts';
+import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
 import { MANAGEMENT_SCOPE, type AzureConnections } from './connections.ts';
 
 const ARM = 'https://management.azure.com';
@@ -49,6 +51,7 @@ function armError(status: number): string {
 export class InventoryService {
   private readonly config: Config;
   private readonly connections: AzureConnections;
+  private readonly serial = new SerialQueue();
   private readonly db: Database | undefined;
   private readonly settingsPath: string;
   private readonly auditPath: string;
@@ -82,7 +85,8 @@ export class InventoryService {
     return { snapshot: this.latest, manualResources: [...this.manual], connections: this.connections.list(), allowDeploymentWrites: this.writes, syncing: !!this.running, syncingScope: this.running?.scope ?? null, connectionWarning: this.connections.warning, persistLogins: this.connections.persistLogins, persistenceAvailable: this.connections.persistenceAvailable() };
   }
 
-  async setManual(resourceId: unknown, connectionId: unknown, action: 'add' | 'remove') {
+  setManual(resourceId: unknown, connectionId: unknown, action: 'add' | 'remove') { return this.serial.run(() => this.setManualNow(resourceId, connectionId, action)); }
+  private async setManualNow(resourceId: unknown, connectionId: unknown, action: 'add' | 'remove') {
     if (typeof resourceId !== 'string' || !resourceIdPattern.test(resourceId))
       throw new GatewayError(400, 'invalid_resource_id', 'Provide a full ARM resource ID: /subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.CognitiveServices/accounts/<name>.');
     const conn = typeof connectionId === 'string' ? connectionId : 'default';
@@ -91,7 +95,8 @@ export class InventoryService {
     await this.saveSettings(action === 'add' ? [...rest, { resourceId, connectionId: conn }] : rest, this.writes);
     return this.state();
   }
-  async setWrites(enabled: unknown) {
+  setWrites(enabled: unknown) { return this.serial.run(() => this.setWritesNow(enabled)); }
+  private async setWritesNow(enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new GatewayError(400, 'invalid_setting', 'allowDeploymentWrites must be true or false.');
     await this.saveSettings(this.manual, enabled);
     return this.state();
@@ -114,8 +119,11 @@ export class InventoryService {
     let token: string;
     try { token = await this.connections.token(connectionId, MANAGEMENT_SCOPE); }
     catch (e) { return { ok: false as const, status: 0, error: e instanceof GatewayError ? e.message : '无法获取管理面令牌' }; }
+    const url = path.startsWith('/') ? `${ARM}${path}` : path;
+    // nextLink comes from the response; the management token must never go to another host.
+    if (!url.startsWith(`${ARM}/`)) return { ok: false as const, status: 0, error: 'Azure 返回的分页地址不在管理 API 域名下，已停止读取' };
     try {
-      const r = await this.fetcher(path.startsWith('http') ? path : `${ARM}${path}`, {
+      const r = await this.fetcher(url, {
         method: init?.method ?? 'GET', signal: AbortSignal.timeout(30000),
         headers: { authorization: `Bearer ${token}`, ...(init?.body ? { 'content-type': 'application/json' } : {}) },
         ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
@@ -128,13 +136,14 @@ export class InventoryService {
   private async list(connectionId: string, path: string) {
     const items: Record<string, unknown>[] = [];
     let next: string | null = path;
-    for (let page = 0; next && page < 20; page++) {
+    for (let page = 0; next && page < MAX_PAGES; page++) {
       const r = await this.arm(connectionId, next);
       if (!r.ok) return { items, error: r.error };
       if (Array.isArray(r.value.value)) items.push(...r.value.value.map(object));
       next = str(r.value.nextLink);
     }
-    return { items, error: null };
+    // Hitting the page cap must show as a partial result, not as a complete but shorter list.
+    return { items, error: next ? `结果超过 ${MAX_PAGES} 页，只读取了前 ${MAX_PAGES} 页` : null };
   }
 
   private async collect(only?: string): Promise<InventorySnapshot> {
@@ -153,7 +162,7 @@ export class InventoryService {
       const result: SubscriptionResult = { connectionId: c.id, label: c.label, subscriptionId: c.subscriptionId, status: 'ok', error: null, accounts: 0 };
       const raw: { value: Record<string, unknown>; source: InventoryAccount['source'] }[] = [];
       const listed = await this.list(c.id, `/subscriptions/${c.subscriptionId}/providers/Microsoft.CognitiveServices/accounts?api-version=${API}`);
-      if (listed.error) { result.status = 'failed'; result.error = listed.error; }
+      if (listed.error) { result.status = listed.items.length ? 'partial' : 'failed'; result.error = listed.error; }
       raw.push(...listed.items.map(value => ({ value, source: 'subscription' as const })));
       for (const m of this.manual.filter(r => r.connectionId === c.id)) {
         if (raw.some(r => String(r.value.id).toLowerCase() === m.resourceId.toLowerCase())) continue;
@@ -165,16 +174,16 @@ export class InventoryService {
         }
       }
       const locations = new Set<string>();
-      for (const { value: a, source } of raw) {
+      // Accounts are read a few at a time: one slow account no longer holds up all the others.
+      const accounts = await mapLimit(raw, 6, async ({ value: a, source }) => {
         const props = object(a.properties);
         const id = String(a.id ?? '');
         const endpoint = str(props.endpoint);
         const account: InventoryAccount = {
           id, name: str(a.name) ?? id, subscriptionId: resourceIdPattern.exec(id)?.[1] ?? c.subscriptionId, connectionId: c.id,
           resourceGroup: /resourceGroups\/([^/]+)/i.exec(id)?.[1] ?? null, location: str(a.location), kind: str(a.kind), sku: str(object(a.sku).name),
-          endpoint, subdomain: str(props.customSubDomainName) ?? (endpoint ? new URL(endpoint).hostname.split('.')[0]! : null), state: str(props.provisioningState), source, deployments: null, deploymentsError: null,
+          endpoint, subdomain: str(props.customSubDomainName) ?? subdomainOf(endpoint), state: str(props.provisioningState), source, deployments: null, deploymentsError: null,
         };
-        if (account.location) locations.add(account.location);
         const deployments = await this.list(c.id, `${id}/deployments?api-version=${API}`);
         if (deployments.error) { account.deploymentsError = deployments.error; if (result.status === 'ok') result.status = 'partial'; }
         account.deployments = deployments.items.map(d => {
@@ -182,10 +191,14 @@ export class InventoryService {
           const name = str(d.name) ?? '';
           return { name, model: str(model.name), version: str(model.version), format: str(model.format), sku: str(sku.name), capacity: num(sku.capacity), state: str(p.provisioningState), versionUpgrade: str(p.versionUpgradeOption), configured: this.configuredFor(account, name) };
         });
+        return account;
+      });
+      for (const account of accounts) {
+        if (account.location) locations.add(account.location);
         snapshot.accounts.push(account);
         result.accounts++;
       }
-      for (const location of locations) {
+      await mapLimit([...locations], 6, async location => {
         const wanted = new Set(snapshot.accounts.filter(a => a.connectionId === c.id && a.location === location)
           .flatMap(a => (a.deployments ?? []).map(d => d.model && d.sku ? `.${d.sku}.${d.model}`.toLowerCase() : '')).filter(Boolean));
         const usages = await this.list(c.id, `/subscriptions/${c.subscriptionId}/providers/Microsoft.CognitiveServices/locations/${encodeURIComponent(location)}/usages?api-version=${API}`);
@@ -193,7 +206,7 @@ export class InventoryService {
           const name = str(object(u.name).value) ?? '';
           if ([...wanted].some(n => name.toLowerCase().endsWith(n))) snapshot.quotas.push({ connectionId: c.id, location, name, current: num(u.currentValue), limit: num(u.limit), unit: str(u.unit) });
         }
-      }
+      });
       snapshot.subscriptions.push(result);
     }
     const statuses = snapshot.subscriptions.map(s => s.status);
@@ -260,8 +273,7 @@ export class InventoryService {
   }
 
   private async saveSettings(manual: Manual[], writes: boolean) {
-    const temp = `${this.settingsPath}.tmp`;
-    try { await writeFile(temp, JSON.stringify({ resources: manual, allowDeploymentWrites: writes }), { mode: 0o600 }); await rename(temp, this.settingsPath); }
+    try { await writeFileAtomic(this.settingsPath, JSON.stringify({ resources: manual, allowDeploymentWrites: writes })); }
     catch { throw new GatewayError(503, 'inventory_persistence_failed', 'Could not save inventory settings; nothing was changed.'); }
     this.manual = manual; this.writes = writes;
   }
@@ -276,4 +288,9 @@ export class InventoryService {
     }
     return snapshot;
   }
+}
+const MAX_PAGES = 20;
+function subdomainOf(endpoint: string | null): string | null {
+  if (!endpoint) return null;
+  try { return new URL(endpoint).hostname.split('.')[0] ?? null; } catch { return null; }
 }

@@ -1,7 +1,8 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Config, Model } from './config.ts';
 import { GatewayError } from './providers.ts';
+import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
 import { fillFromCatalog, matchCatalog, type CatalogEntry, type CatalogFill, type CatalogValues } from './model-catalog.ts';
 
 const flag = z.boolean().nullable();
@@ -24,6 +25,7 @@ export class ModelOverrides {
   private readonly config: Config;
   private readonly path: string;
   private entries: Record<string, Entry> = {};
+  private readonly serial = new SerialQueue();
   private readonly original = new Map<string, Entry>();
   private catalog: readonly CatalogEntry[];
   private readonly fills = new Map<string, CatalogFill>();
@@ -55,7 +57,8 @@ export class ModelOverrides {
   adopt(model: Model): void { this.remember(model); if (!this.has(model.id)) this.fill(model); }
   private fill(model: Model) { const f = fillFromCatalog(model, this.catalog); if (f) this.fills.set(model.id, f); else this.fills.delete(model.id); }
 
-  async set(id: string, value: unknown): Promise<Model> {
+  set(id: string, value: unknown): Promise<Model> { return this.serial.run(() => this.setNow(id, value)); }
+  private async setNow(id: string, value: unknown): Promise<Model> {
     const model = this.config.models.find(m => m.id === id);
     if (!model) throw new GatewayError(404, 'unknown_model', 'Unknown Gateway model.');
     this.remember(model);
@@ -74,8 +77,7 @@ export class ModelOverrides {
     if (!this.original.has(m.id)) this.original.set(m.id, { limits: { ...m.limits }, capabilities: { ...m.capabilities } });
   }
   private async save(next: Record<string, Entry>) {
-    const temp = `${this.path}.tmp`;
-    try { await writeFile(temp, JSON.stringify({ models: next }, null, 2), { mode: 0o600 }); await rename(temp, this.path); }
+    try { await writeFileAtomic(this.path, JSON.stringify({ models: next }, null, 2)); }
     catch { throw new GatewayError(503, 'model_settings_persistence_failed', 'Could not save model settings; nothing was changed.'); }
     this.entries = next;
   }

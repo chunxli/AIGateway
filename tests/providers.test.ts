@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { planThinking, prepare, THINKING_BETA, safeUpstreamError } from '../src/providers.ts';
-import { clientConfigs, mergeClient } from '../src/clients.ts';
+import { clientConfigs } from '../src/clients.ts';
 
 it('preserves system, signed thinking, tool IDs and results across native turns', async () => {
   const config = await loadConfig();
@@ -61,15 +61,10 @@ it('rejects unsupported capabilities and stateful requests explicitly', async ()
   expect(() => prepare(config.models[1]!, { previous_response_id: 'r' })).toThrow('stateless');
   expect(() => prepare(config.models[0]!, { messages: [{ content: [{ type: 'image', source: {} }] }] })).toThrow('image');
 });
-it('generates distinct client protocols and merges without overwriting providers', async () => {
+it('generates distinct client protocols', async () => {
   const g = clientConfigs(await loadConfig());
   expect(g.vscode[0]!.models.map(m => m.apiType)).toEqual(['messages', 'responses']);
   expect(g.cli.providers.find(p => p.type === 'openai')?.wireApi).toBe('responses');
-  const other = { name: 'existing', apiKey: 'do-not-overwrite' };
-  expect(mergeClient('vscode', [other], g)).toEqual([other, ...g.vscode]);
-  expect(() => mergeClient('vscode', g.vscode, g)).toThrow('already');
-  const merged = mergeClient('cli', { providers: [other], models: [], custom: 1 }, g);
-  expect(merged).toMatchObject({ custom: 1, providers: [other, ...g.cli.providers] });
 });
 it('accepts explicit reasoning:none and sanitizes unsupported native parameters', async () => {
   const m = { ...(await loadConfig()).models[1]!, capabilities: { tools: true, vision: false, reasoning: false } };

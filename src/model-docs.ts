@@ -1,5 +1,6 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { GatewayError } from './providers.ts';
+import { writeFileAtomic } from './atomic-file.ts';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { catalogSchema, loadCatalog, type CatalogEntry } from './model-catalog.ts';
@@ -131,19 +132,19 @@ export function toCatalog(rows: Partial[], retrievedAt: string): CatalogEntry[] 
 
 /** Downloads the fixed Microsoft Learn pages as Markdown and builds catalog entries. */
 export async function fetchCatalogFromDocs(fetcher: typeof fetch = fetch, now = new Date()): Promise<{ entries: CatalogEntry[]; pages: { url: string; ok: boolean; models: number }[] }> {
-  const rows: Partial[] = [];
-  const pages: { url: string; ok: boolean; models: number }[] = [];
-  for (const url of DOC_SOURCES) {
+  // The pages are independent: read them at the same time, keeping results in source order.
+  const results = await Promise.all(DOC_SOURCES.map(async url => {
     try {
       const r = await fetcher(`${url}?accept=text/markdown`, { headers: { accept: 'text/markdown', 'user-agent': 'AIGateway-model-catalog' }, redirect: 'error', signal: AbortSignal.timeout(30_000) });
       if (!r.ok) throw new Error(String(r.status));
       const text = await r.text();
       if (text.length > MAX_PAGE) throw new Error('too large');
       const parsed = parseModelPage(text, url);
-      rows.push(...parsed);
-      pages.push({ url, ok: true, models: parsed.length });
-    } catch { pages.push({ url, ok: false, models: 0 }); }
-  }
+      return { rows: parsed, page: { url, ok: true, models: parsed.length } };
+    } catch { return { rows: [] as Partial[], page: { url, ok: false, models: 0 } }; }
+  }));
+  const rows = results.flatMap(r => r.rows);
+  const pages = results.map(r => r.page);
   return { entries: toCatalog(rows, now.toISOString().slice(0, 10)), pages };
 }
 
@@ -183,8 +184,7 @@ export class ModelCatalogStore {
       this.pages = pages;
       if (pages.some(p => !p.ok) || !entries.length) throw new GatewayError(502, 'catalog_fetch_failed', '无法读取全部 Microsoft Learn 页面（网络或页面变化），目录未更改。');
       const updatedAt = new Date().toISOString();
-      const temp = `${this.localPath}.tmp`;
-      try { await writeFile(temp, JSON.stringify({ updatedAt, entries }, null, 2), { mode: 0o600 }); await rename(temp, this.localPath); }
+      try { await writeFileAtomic(this.localPath, JSON.stringify({ updatedAt, entries }, null, 2)); }
       catch { throw new GatewayError(503, 'catalog_persistence_failed', 'Could not save the model catalog; nothing was changed.'); }
       this.local = entries; this.updatedAt = updatedAt;
       const added: string[] = [], changed: string[] = [];
@@ -207,8 +207,7 @@ async function run(): Promise<void> {
   for (const p of pages) console.log(`${p.ok ? 'ok    ' : 'FAILED'} ${p.models.toString().padStart(3)} rows  ${p.url}`);
   if (pages.some(p => !p.ok) || !entries.length) { console.error('Not all pages could be read; the catalog was not changed.'); process.exitCode = 1; return; }
   const before = await readFile(target, 'utf8').then(t => catalogSchema.parse(JSON.parse(t)).length).catch(() => 0);
-  await writeFile(`${target}.tmp`, JSON.stringify(entries, null, 2) + '\n');
-  await rename(`${target}.tmp`, target);
+  await writeFileAtomic(target, JSON.stringify(entries, null, 2) + '\n', 0o644);
   console.log(`Wrote ${entries.length} models (was ${before}) to ${target}.`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await run();

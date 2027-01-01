@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { loadConfig, type Config } from '../src/config.ts';
 import { clientConfigs } from '../src/clients.ts';
-import { syncCli, syncVscode, type ClientTarget } from '../src/client-sync.ts';
+import { findJsoncBoolean, syncCli, syncVscode, type ClientTarget } from '../src/client-sync.ts';
 import { createGateway, devAuthenticator } from '../src/gateway.ts';
 import { clientKey } from '../src/secrets.ts';
 import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
@@ -170,6 +170,25 @@ describe('Portal client setup', () => {
     await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true });
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ 'chat.agentHost.byokModels.enabled': true });
     expect((await portal('POST', '/portal/api/clients/byok', { kind: 'cli', confirm: true })).statusCode).toBe(400);
+    // A commented-out line is not the setting: the real key is added and the comment left alone.
+    await writeFile(settings, '{\r\n  // "chat.agentHost.byokModels.enabled": true,\r\n  "a": 1\r\n}');
+    expect((await portal('GET', '/portal/api/clients')).json().clients[0].byokSetting).toBe(false);
+    await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true });
+    expect(await readFile(settings, 'utf8')).toBe('{\r\n  "chat.agentHost.byokModels.enabled": true,\r\n  // "chat.agentHost.byokModels.enabled": true,\r\n  "a": 1\r\n}');
+    // Only the newest few backups are kept.
+    for (let i = 0; i < 8; i++) { await writeFile(settings, '{ "chat.agentHost.byokModels.enabled": false }'); await portal('POST', '/portal/api/clients/byok', { kind: 'vscode', confirm: true }); await new Promise(r => setTimeout(r, 2)); }
+    expect((await readdir(join(directory, 'Code'))).filter(n => n.includes('.ai-gateway.backup-')).length).toBeLessThanOrEqual(5);
+  });
+
+  it('finds a top-level JSONC boolean only outside comments, strings and nested objects', () => {
+    const key = 'chat.agentHost.byokModels.enabled';
+    expect(findJsoncBoolean('{ /* "chat.agentHost.byokModels.enabled": true */ }', key)).toBeNull();
+    expect(findJsoncBoolean('{ "x": "\\"chat.agentHost.byokModels.enabled\\": true" }', key)).toBeNull();
+    expect(findJsoncBoolean('{ "nested": { "chat.agentHost.byokModels.enabled": true } }', key)).toBeNull();
+    const text = '{ "a": [1, {"b": 2}], // c\n "chat.agentHost.byokModels.enabled" /* x */ : false, }';
+    const found = findJsoncBoolean(text, key);
+    expect(found?.value).toBe(false);
+    expect(text.slice(found!.start, found!.end)).toBe('false');
   });
 
   it('refuses JSONC client files instead of rewriting them', async () => {

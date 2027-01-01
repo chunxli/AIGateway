@@ -1,8 +1,9 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 import { z } from 'zod';
 import { GatewayError } from './providers.ts';
+import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
 import type { Database } from './db/ledger.ts';
 
 const gzipAsync = promisify(gzip);
@@ -75,7 +76,11 @@ export class CaptureHandle {
   constructor(entry: Capture, store: CaptureStore) { this.entry = entry; this.store = store; }
   upstream(url: string, headers: Record<string, string>, body: string): void {
     const b = this.store.buffer(); b.push(body);
-    this.entry.upstreamRequest = { method: 'POST', url, headers: redactHeaders(headers), body: b.text(), truncated: b.truncated, bytes: b.bytes };
+    const text = b.text();
+    // Usually identical to the client body: share that string instead of keeping a second copy.
+    const request = this.entry.request;
+    const same = !b.truncated && !request.truncated && text.length === request.body.length && text === request.body;
+    this.entry.upstreamRequest = { method: 'POST', url, headers: redactHeaders(headers), body: same ? request.body : text, truncated: b.truncated, bytes: b.bytes };
   }
   response(status: number, headers: Headers, stream: boolean): void {
     this.responseBody = this.store.buffer();
@@ -90,6 +95,7 @@ export class CaptureHandle {
     }
     this.entry.complete = true;
     this.store.persist(this.entry);
+    this.store.trim();
   }
 }
 
@@ -100,7 +106,8 @@ export class CaptureHandle {
  * bounded in-memory map is used. Credential headers are always redacted. Never written to logs.
  */
 export class CaptureStore {
-  static readonly limits = { bodyBytes: 4 * 1024 * 1024, memoryEntries: 200 };
+  private readonly serial = new SerialQueue();
+  static readonly limits = { bodyBytes: 4 * 1024 * 1024, memoryEntries: 200, memoryBytes: 256 * 1024 * 1024 };
   settings: CaptureSettings = { ...defaultCaptureSettings };
   get enabled(): boolean { return this.settings.enabled; }
   failed = 0;
@@ -126,13 +133,13 @@ export class CaptureStore {
     await this.update({ enabled: value });
   }
   /** Updates any subset of the settings; the file is written before the change takes effect. */
-  async update(value: unknown): Promise<CaptureSettings> {
+  update(value: unknown): Promise<CaptureSettings> { return this.serial.run(() => this.updateNow(value)); }
+  private async updateNow(value: unknown): Promise<CaptureSettings> {
     const parsed = settingsSchema.partial().strict().safeParse(value);
     const next = parsed.success ? settingsSchema.safeParse({ ...this.settings, ...parsed.data }) : parsed;
     if (!next.success) throw new GatewayError(400, 'invalid_setting', 'enabled must be true or false; retentionDays 1-3650 or null; maxBytes at least 64 MB or null.');
     if (this.settingsPath) {
-      const temp = `${this.settingsPath}.tmp`;
-      try { await writeFile(temp, JSON.stringify(next.data), { mode: 0o600 }); await rename(temp, this.settingsPath); }
+      try { await writeFileAtomic(this.settingsPath, JSON.stringify(next.data)); }
       catch { throw new GatewayError(503, 'capture_persistence_failed', 'Could not save the capture setting; it was not changed.'); }
     }
     this.settings = next.data;
@@ -209,9 +216,19 @@ export class CaptureStore {
     this.writes.add(write);
   }
   async flush(): Promise<void> { await Promise.all(this.writes); }
-  private trim(): void {
-    for (const id of this.memory.keys()) {
-      if (this.memory.size <= CaptureStore.limits.memoryEntries) break;
+  /**
+   * Keeps memory bounded by entry count and by total body size (three bodies of up to 4 MB each per
+   * entry would otherwise reach gigabytes). Oldest completed entries go first; in-flight ones stay.
+   */
+  trim(): void {
+    // A shared request/upstream body string is held once, so it counts once.
+    const size = (e: Capture) => e.request.body.length + (e.upstreamRequest && e.upstreamRequest.body !== e.request.body ? e.upstreamRequest.body.length : 0) + (e.response?.body.length ?? 0);
+    let total = 0;
+    for (const e of this.memory.values()) total += size(e);
+    for (const [id, e] of this.memory) {
+      if (this.memory.size <= CaptureStore.limits.memoryEntries && total <= CaptureStore.limits.memoryBytes) break;
+      if (!e.complete) continue;
+      total -= size(e);
       this.memory.delete(id);
     }
   }

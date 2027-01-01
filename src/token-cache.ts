@@ -1,7 +1,8 @@
 import { useIdentityPlugin } from '@azure/identity';
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dpapi } from './secrets.ts';
+import { writeFileAtomic } from './atomic-file.ts';
 
 interface CacheContext { cacheHasChanged: boolean; tokenCache: { serialize(): string; deserialize(cache: string): void } }
 type Protect = (value: string, decrypt: boolean) => Promise<string>;
@@ -37,9 +38,7 @@ export function cachePlugin(directory: string, name: string, protect: Protect = 
       // Writes for one file are serialised so an older cache never replaces a newer one.
       const write = (queues.get(file) ?? Promise.resolve()).then(async () => {
         await mkdir(directory, { recursive: true, mode: 0o700 });
-        const temp = `${file}.tmp`;
-        await writeFile(temp, await protect(value, false), { mode: 0o600 });
-        await rename(temp, file);
+        await writeFileAtomic(file, await protect(value, false));
       }).catch(() => { /* the in-memory cache keeps working; the login is simply not kept */ });
       queues.set(file, write);
       await write;

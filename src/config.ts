@@ -24,7 +24,10 @@ export const modelSchema = z.object({
 export const configSchema = z.object({
   mode: z.enum(['mock', 'azure']).default('mock'),
   port: z.number().int().min(1).max(65535).default(4317),
+  // Idle timeout: waiting for response headers, or for the next chunk of a response body.
   timeoutMs: z.number().int().positive().default(120000),
+  // Hard cap on one attempt, so long agent streams are not cut off by the idle timeout.
+  maxDurationMs: z.number().int().positive().default(30 * 60_000),
   tenantId: z.uuid().optional(),
   subscriptionId: z.uuid().optional(),
   // Azure mode may start with no models; they are added from the Portal's resource inventory.
@@ -53,10 +56,13 @@ export const configSchema = z.object({
 });
 export type Model = z.infer<typeof modelSchema>;
 export type Config = z.infer<typeof configSchema>;
+// Claude models whose thinking blocks are bound to the prompt prefix. The one list for the whole
+// Gateway: thinking compatibility and the default capabilities of Portal-added models both use it.
 const preservedThinkingModels = /^claude-(?:(?:opus|sonnet)-5-[56]|haiku-5-5|(?:fable|mythos)-5-[12])$/i;
+export function isPreservedThinkingModel(baseModel: string): boolean { return preservedThinkingModels.test(baseModel); }
 export function supportsThinkingBinding(model: Model): boolean {
   if (model.protocol !== 'messages' || model.capabilities.reasoning === false || model.thinkingBinding === 'unsupported') return false;
-  return model.thinkingBinding === 'supported' || model.verifiedThinkingBinding || preservedThinkingModels.test(model.baseModel);
+  return model.thinkingBinding === 'supported' || model.verifiedThinkingBinding || isPreservedThinkingModel(model.baseModel);
 }
 export async function loadConfig(path = process.env.GATEWAY_CONFIG ?? join('config', 'gateway.example.json')): Promise<Config> {
   return configSchema.parse(JSON.parse(await readFile(path, 'utf8')));

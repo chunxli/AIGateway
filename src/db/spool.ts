@@ -1,4 +1,5 @@
 import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { Attempt, Ledger } from './ledger.ts';
 
@@ -17,7 +18,9 @@ export class LedgerSpool {
   append(attempt: Attempt): Promise<void> {
     const task = this.queue.then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
-      await appendFile(this.path, JSON.stringify(attempt) + '\n', { mode: 0o600 });
+      // Keep the original time; a replay must not restamp the attempt with the replay time.
+      const stamped = attempt.createdAt ? attempt : { ...attempt, createdAt: new Date().toISOString() };
+      await appendFile(this.path, JSON.stringify(stamped) + '\n', { mode: 0o600 });
       this.pending++;
     });
     this.queue = task.catch(() => {});
@@ -31,12 +34,18 @@ export class LedgerSpool {
       if (!lines.length) { this.pending = 0; return { written: 0, remaining: 0 }; }
       const remaining: string[] = [];
       let written = 0;
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         let attempt: Attempt;
         try { attempt = JSON.parse(line) as Attempt; } catch { continue; }
-        try { await ledger.record(attempt); written++; } catch { remaining.push(line); }
+        try { await ledger.record(attempt); written++; }
+        catch (e) {
+          // An unreachable ledger fails every row: stop instead of waiting out a timeout per row while
+          // new writes queue up behind this flush. A row the database rejects stays and the rest go on.
+          if (!rowError(e)) { remaining.push(...lines.slice(index)); break; }
+          remaining.push(line);
+        }
       }
-      const temp = `${this.path}.tmp`;
+      const temp = `${this.path}.${randomUUID()}.tmp`;
       if (remaining.length) { await writeFile(temp, remaining.join('\n') + '\n', { mode: 0o600 }); await rename(temp, this.path); }
       else await unlink(this.path).catch(() => {});
       this.pending = remaining.length;
@@ -50,4 +59,10 @@ export class LedgerSpool {
     try { return (await readFile(this.path, 'utf8')).split('\n').filter(Boolean); }
     catch (e) { if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return []; throw e; }
   }
+}
+
+/** A SQLSTATE error about the row itself, as opposed to a connection, timeout or shutdown problem. */
+function rowError(e: unknown): boolean {
+  const code = e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : '';
+  return /^[0-9A-Z]{5}$/.test(code) && !/^(08|53|57|58)/.test(code);
 }

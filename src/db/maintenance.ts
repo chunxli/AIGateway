@@ -1,7 +1,8 @@
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GatewayError } from '../providers.ts';
+import { SerialQueue, writeFileAtomic } from '../atomic-file.ts';
 import type { Database, SqlLedger } from './ledger.ts';
 
 const settingsSchema = z.object({ retentionDays: z.number().int().min(1).max(3650).nullable() }).strict();
@@ -10,6 +11,7 @@ const KEEP_BACKUPS = 10;
 
 /** Retention, backups and CSV export for the local ledger. Never touches inference paths. */
 export class LedgerMaintenance {
+  private readonly serial = new SerialQueue();
   private settings: LedgerSettings = { retentionDays: null };
   readonly db: Database;
   readonly ledger: SqlLedger;
@@ -28,11 +30,11 @@ export class LedgerMaintenance {
   }
   get retentionDays(): number | null { return this.settings.retentionDays; }
 
-  async setRetention(value: unknown): Promise<LedgerSettings> {
+  setRetention(value: unknown): Promise<LedgerSettings> { return this.serial.run(() => this.setRetentionNow(value)); }
+  private async setRetentionNow(value: unknown): Promise<LedgerSettings> {
     const parsed = settingsSchema.safeParse(value);
     if (!parsed.success) throw new GatewayError(400, 'invalid_retention', 'retentionDays must be a whole number of days (1-3650) or null to keep everything.');
-    const temp = `${this.settingsPath}.tmp`;
-    try { await writeFile(temp, JSON.stringify(parsed.data), { mode: 0o600 }); await rename(temp, this.settingsPath); }
+    try { await writeFileAtomic(this.settingsPath, JSON.stringify(parsed.data)); }
     catch { throw new GatewayError(503, 'retention_persistence_failed', 'Could not save the retention setting; it was not changed.'); }
     this.settings = parsed.data;
     return { ...this.settings };

@@ -4,7 +4,7 @@ import { object } from '../observation.ts';
 
 export interface MockOptions {
   port?: number; chunkSize?: number; delayMs?: number;
-  scenario?: 'normal' | 'truncated' | 'timeout' | 'binding' | 'binding-recovery' | 'missing-usage' | 'duplicate' | 'rate-limit' | 'failed';
+  scenario?: 'normal' | 'truncated' | 'timeout' | 'binding' | 'binding-recovery' | 'missing-usage' | 'duplicate' | 'rate-limit' | 'failed' | 'malformed' | 'cut';
   toolMode?: 'auto' | 'none';
   cliFixture?: string;
   onRequest?: (path: string, body: Record<string, unknown>, headers: Record<string, unknown>) => void;
@@ -67,7 +67,12 @@ export async function startMock(options: MockOptions = {}) {
     if (options.scenario === 'truncated') events.pop();
     if (options.scenario === 'failed') events[events.length - 1] = messages ? { type: 'error', error: { type: 'api_error', message: 'private upstream text' } } : { type: 'response.failed', sequence_number: 4, response: { ...response, status: 'failed' } };
     if (options.scenario === 'duplicate') events.push(events[events.length - 1]!);
-    const payload = Buffer.from(events.map(e => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join(''));
+    const frames = events.map(e => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`);
+    // An event the Gateway cannot parse; clients that ignore it still get a complete stream.
+    if (options.scenario === 'malformed') frames.splice(1, 0, 'event: ping\r\ndata: {not json\r\n\r\n');
+    // EOF in the middle of the last event.
+    const full = frames.join('');
+    const payload = Buffer.from(options.scenario === 'cut' ? full.slice(0, full.length - 12) : full);
     res.writeHead(200, { 'content-type': 'text/event-stream', 'request-id': 'req_mock', 'x-ms-served-model': 'mock-model-2026-01-01', 'x-ms-region': 'bad<region>', ...rateHeaders });
     const width = options.chunkSize ?? 37;
     for (let i = 0; i < payload.length && !res.destroyed; i += width) {

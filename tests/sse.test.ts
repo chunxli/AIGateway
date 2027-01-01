@@ -12,6 +12,16 @@ describe('SSE framing', () => {
       expect(events).toEqual([{ event: 'content', data: '中文\nsecond' }, { event: 'message', data: 'tail' }]);
     }
   });
+  it('treats a lone CR as a line break at any split, and parses many events in one chunk', () => {
+    const bytes = Buffer.from('event: a\rdata: 1\r\rdata: 2\r\n\r\n' + 'data: x\n\n'.repeat(500));
+    for (let split = 0; split <= 40; split++) {
+      const events: SseEvent[] = [];
+      const parser = new SseParser(e => events.push(e));
+      parser.push(bytes.subarray(0, split)); parser.push(bytes.subarray(split)); parser.finish();
+      expect(events.slice(0, 2)).toEqual([{ event: 'a', data: '1' }, { event: 'message', data: '2' }]);
+      expect(events).toHaveLength(502);
+    }
+  });
   it('rejects partial final events and oversized events', () => {
     const parser = new SseParser(() => {});
     parser.push(Buffer.from('data: {"x":1}\n'));

@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -16,10 +16,10 @@ import { clientConfigs } from './clients.ts';
 import { applyClient, defaultClientTargets, enableByokSetting, planClient, type ClientTarget } from './client-sync.ts';
 import type { ModelOverrides } from './model-overrides.ts';
 import type { ModelCatalogStore } from './model-docs.ts';
-import { CaptureStore } from './capture.ts';
+import { CaptureStore, type CaptureHandle } from './capture.ts';
 import { reconcile } from './reconcile.ts';
 import { month as costMonth } from './costs.ts';
-import { GatewayError, planThinking, prepare, safeUpstreamError } from './providers.ts';
+import { GatewayError, planThinking, prepare, safeUpstreamError, type ThinkingPlan } from './providers.ts';
 import { CompatibilitySettings } from './compatibility-settings.ts';
 import { estimateCost, type Price } from './pricing.ts';
 import { Observation, object } from './observation.ts';
@@ -82,6 +82,8 @@ export interface GatewayOptions {
   catalog?: ModelCatalogStore;
   /** Inference-only key written to VS Code by the one-click client setup. */
   clientKey?: string;
+  /** Graceful stop requested by the installer (full local key only), so queued ledger writes are kept. */
+  onShutdown?: () => void;
 }
 export function createGateway(options: GatewayOptions) {
   if (process.env.NODE_ENV === 'production') throw new Error('Phase 1 dev authentication must not run in production');
@@ -108,11 +110,15 @@ export function createGateway(options: GatewayOptions) {
   const prices = options.prices ?? [];
   const capture = options.capture ?? new CaptureStore();
   // Estimates are derived when read, so price corrections apply to history without rewriting the ledger.
-  const withEstimates = (rows: Record<string, unknown>[]) => rows.map(row => {
-    const model = config.models.find(m => m.id === row.model_id);
+  const withEstimates = (rows: Record<string, unknown>[]) => {
+    // One lookup table per call: lists and exports can hold up to MAX_LIST rows.
+    const byId = new Map(config.models.map(m => [m.id, m]));
+    return rows.map(row => withEstimate(row, byId.get(String(row.model_id))));
+  };
+  const withEstimate = (row: Record<string, unknown>, model: Model | undefined) => {
     const created = new Date(row.created_at instanceof Date || typeof row.created_at === 'string' ? row.created_at : Date.now());
     return { ...row, estimate: estimateCost(model, object(row.usage), created, prices, object(object(row.upstream_meta).billing)) };
-  });
+  };
   let queued = 0;
   const writes = new Set<Promise<void>>();
   const spool = options.spool;
@@ -121,7 +127,8 @@ export function createGateway(options: GatewayOptions) {
       const r = await app.inject({ method: 'POST', url: `/v1/${protocol}`, headers: { 'x-aigw-internal': internalToken }, payload: body });
       return { status: r.statusCode, requestId: typeof r.headers['x-gateway-request-id'] === 'string' ? r.headers['x-gateway-request-id'] : null, body: r.body };
     },
-    rows: async since => withEstimates(await ledger.list('dev-local', { since, purpose: 'benchmark', limit: MAX_LIST })) });
+    // Pending ledger writes are awaited so the summary counts every attempt of the run.
+    rows: async since => { await Promise.all([...writes]); return withEstimates(await ledger.list('dev-local', { since, purpose: 'benchmark', limit: MAX_LIST })); } });
   app.addHook('onClose', async () => { identity.dispose(); await Promise.all(writes); await capture.flush(); });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof GatewayError) {
@@ -136,7 +143,10 @@ export function createGateway(options: GatewayOptions) {
   app.addHook('onRequest', async (request, reply) => {
     if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.raw.socket.remoteAddress ?? ''))
       throw new GatewayError(403, 'loopback_required', 'Local development mode only accepts loopback peers');
-    const path = request.raw.url?.split('?')[0] ?? '';
+    // Decide by the route Fastify matched, not the raw URL: the router decodes percent-escapes, so
+    // a raw check would let /%70ortal/... reach Portal handlers without the Portal's origin rules.
+    const raw = request.raw.url?.split('?')[0] ?? '';
+    const path = request.routeOptions.url ?? decodedPath(raw);
     const portal = path.startsWith('/portal/');
     if (portal) {
       reply.header('cache-control', 'no-store');
@@ -194,12 +204,14 @@ export function createGateway(options: GatewayOptions) {
   app.post('/portal/api/upstream-identity/start', async () => { identity.start(); return identity.status(); });
   app.post('/portal/api/upstream-identity/cancel', async () => { identity.cancel(); return identity.status(); });
   app.post('/portal/api/upstream-identity/disconnect', async () => { identity.disconnect(); return identity.status(); });
-  app.get('/portal/api/requests', async (request, reply) => {
+  // The Portal and local scripts read the same request list.
+  const listRequests = async (request: FastifyRequest, reply: FastifyReply) => {
     const caller = await authenticator.authenticate(request.headers);
     const range = listOptions(request.query);
     try { return { data: withEstimates(await ledger.list(caller, range)), total: ledger.count ? await ledger.count(caller, range) : undefined }; }
     catch { app.log.error({ code: 'ledger_unavailable' }, 'Request records unavailable'); return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }
-  });
+  };
+  app.get('/portal/api/requests', listRequests);
   const clientTargets = options.clientTargets ?? defaultClientTargets;
   const target = (kind: unknown) => {
     const t = clientTargets().find(x => x.kind === kind);
@@ -268,9 +280,11 @@ export function createGateway(options: GatewayOptions) {
   app.get('/portal/api/requests.csv', async (request, reply) => {
     const caller = await authenticator.authenticate(request.headers);
     const range = { ...listOptions(request.query), limit: MAX_LIST };
-    let rows;
-    try { rows = withEstimates(await ledger.list(caller, range)); }
+    let rows, total;
+    try { rows = withEstimates(await ledger.list(caller, range)); total = rows.length < MAX_LIST ? rows.length : await ledger.count?.(caller, range); }
     catch { return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }
+    // The export holds at most MAX_LIST rows; the Portal tells the user when more matched.
+    if (total !== undefined && total > rows.length) reply.header('x-aigw-truncated', String(rows.length));
     return reply.type('text/csv; charset=utf-8').header('content-disposition', `attachment; filename="ai-gateway-requests-${new Date().toISOString().slice(0, 10)}.csv"`).send('\ufeff' + toCsv(rows));
   });
   app.get('/portal/api/ledger', async () => {
@@ -365,166 +379,244 @@ export function createGateway(options: GatewayOptions) {
   app.post('/portal/api/benchmarks', async request => { const runs = await benchmarks.start(request.body); return { run: runs[0], runs }; });
   app.post('/portal/api/benchmarks/:id/cancel', async request => ({ run: benchmarks.cancel(String(object(request.params).id)) }));
   app.get('/health', async () => ({ status: 'ok', mode: 'dev-local', upstream: config.mode }));
+  app.post('/admin/shutdown', async (_request, reply) => {
+    if (!options.onShutdown) throw new GatewayError(404, 'not_found', 'Shutdown is not available in this process');
+    await reply.code(202).send({ status: 'stopping' });
+    setImmediate(options.onShutdown);
+  });
   app.get('/v1/models', async () => ({
     object: 'list',
     data: config.models.map(m => ({ id: m.id, object: 'model', owned_by: 'ai-gateway', protocol: m.protocol, base_model: m.baseModel, version: m.version, capabilities: m.capabilities, limits: m.limits, stateful: m.stateful })),
   }));
-  app.get('/admin/requests', async (request, reply) => {
-    const caller = await authenticator.authenticate(request.headers);
-    const range = listOptions(request.query);
-    try { return { data: withEstimates(await ledger.list(caller, range)), total: ledger.count ? await ledger.count(caller, range) : undefined }; }
-    catch { app.log.error({ code: 'ledger_unavailable' }, 'Request records unavailable'); return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }
-  });
+  app.get('/admin/requests', listRequests);
   app.post('/v1/chat/completions', async () => { throw new GatewayError(501, 'unsupported_protocol', 'Chat Completions is not implemented'); });
+
+  /** Validates the client request and resolves its model, thinking plan and response affinity. */
+  async function resolveInference(protocol: Protocol, path: string, request: FastifyRequest) {
+    const caller = await authenticator.authenticate(request.headers, { allowClientKey: modelCall(path) });
+    const input = request.body;
+    const id = input && typeof input === 'object' && 'model' in input ? input.model : undefined;
+    const model = config.models.find(m => m.id === id);
+    if (!model) throw new GatewayError(400, 'unknown_model', 'Choose a configured platform model ID');
+    if (model.protocol !== protocol) throw new GatewayError(400, 'unsupported_protocol', 'Model does not support this protocol');
+    const beta = typeof request.headers['anthropic-beta'] === 'string' ? request.headers['anthropic-beta'] : undefined;
+    const recovery = planThinking(model, prepare(model, input), beta, compatibilitySettings.enabledFor(model.id));
+    const body = recovery.body;
+    if (body.previous_response_id !== undefined) {
+      if (typeof body.previous_response_id !== 'string') throw new GatewayError(400, 'invalid_request', 'previous_response_id must be a string');
+      let affinity;
+      try { affinity = await ledger.affinity(body.previous_response_id, caller); }
+      catch { throw new GatewayError(503, 'affinity_unavailable', 'Cannot safely resolve response affinity'); }
+      if (!affinity || affinity.model_id !== model.id || affinity.route_key !== routeKey(model))
+        throw new GatewayError(409, 'response_affinity_mismatch', 'Prior response is unknown, expired, belongs to another caller, or uses another deployment');
+    }
+    return { caller, model, input, recovery, body };
+  }
+
+  /** Sends the one upstream attempt (never retried) and records its identifying headers. */
+  async function callUpstream(run: Run, request: FastifyRequest, reply: FastifyReply): Promise<{ upstream: Response; authorization: string | undefined }> {
+    const { model, body, recovery, signal } = run;
+    // Credentials can fail without consuming a paid upstream attempt.
+    const authorization = await auth(model, signal);
+    const payload = JSON.stringify(body);
+    await options.guard?.reserve(model, body, payload);
+    const headers: Record<string, string> = { 'content-type': 'application/json', accept: body.stream ? 'text/event-stream' : 'application/json' };
+    if (authorization) headers.authorization = authorization;
+    if (run.protocol === 'messages') {
+      headers['anthropic-version'] = typeof request.headers['anthropic-version'] === 'string' ? request.headers['anthropic-version'] : '2023-06-01';
+      if (recovery.beta) headers['anthropic-beta'] = recovery.beta;
+    }
+    run.cap?.upstream(model.endpoint, headers, payload);
+    const upstream = await fetch(model.endpoint, { method: 'POST', headers, body: payload, signal, redirect: 'error' });
+    run.cap?.response(upstream.status, upstream.headers, upstream.ok && body.stream === true);
+    run.httpStatus = upstream.status;
+    run.upstreamRequestId = safeId(upstream.headers.get('request-id') ?? upstream.headers.get('x-request-id'));
+    run.upstreamHeaders = { servedModel: safeLabel(upstream.headers.get('x-ms-served-model')), region: safeLabel(upstream.headers.get('x-ms-region')), processedTier: safeLabel(upstream.headers.get('azureai-processed-tier')), rateLimit: rateLimit(upstream.headers) };
+    reply.header('x-gateway-request-id', run.requestId).header('x-gateway-attempt-id', run.attemptId);
+    if (run.upstreamRequestId) reply.header('x-upstream-request-id', run.upstreamRequestId);
+    if (upstream.status === 401) { if (usesConnection(model)) connections?.rejected({ ...model, connection: model.connection ?? 'default' }); else identity.upstreamRejected(authorization); }
+    return { upstream, authorization };
+  }
+
+  /** Upstream error: a sanitized error with the upstream status; the raw body goes only to the capture. */
+  async function forwardError(run: Run, upstream: Response, reply: FastifyReply) {
+    let value: unknown;
+    try { const raw = await readBounded(upstream, 1024 * 1024); run.cap?.body(raw); value = JSON.parse(raw); }
+    catch (e) { if (run.signal.aborted) throw e; value = null; }
+    const { recovery } = run;
+    const error = safeUpstreamError(value, upstream.status, { policy: recovery.policy, clientMode: recovery.clientMode, recoveryEnabled: recovery.recoveryEnabled, supported: supportsThinkingBinding(run.model) });
+    run.errorCode = error.code;
+    const retryAfter = upstream.headers.get('retry-after');
+    if (retryAfter && /^\d{1,8}$/.test(retryAfter)) reply.header('retry-after', retryAfter);
+    return reply.code(upstream.status).send({ type: 'error', error: { type: error.code, message: error.message } });
+  }
+
+  async function forwardJson(run: Run, upstream: Response, reply: FastifyReply) {
+    const text = await readBounded(upstream, 8 * 1024 * 1024, () => { run.ttfb ??= performance.now() - run.start; run.touch(); });
+    run.cap?.body(text);
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); }
+    catch { throw new GatewayError(502, 'invalid_upstream_json', 'Upstream returned a successful response that is not valid JSON'); }
+    run.observation.json(parsed);
+    await bindAffinity(run);
+    settle(run);
+    return reply.code(upstream.status).type('application/json').send(text);
+  }
+
+  /** Forwards SSE bytes unchanged with backpressure while observing usage and the terminal event. */
+  async function forwardStream(run: Run, upstream: Response, reply: FastifyReply): Promise<void> {
+    if (!upstream.headers.get('content-type')?.includes('text/event-stream') || !upstream.body)
+      throw new GatewayError(502, 'invalid_upstream_stream', 'Upstream did not return SSE');
+    const { observation, requestId, attemptId, signal } = run;
+    // The parser only observes; a parse failure must never change or stop the forwarded bytes.
+    // An event it cannot read is skipped (framing continues, so the terminal event is still seen);
+    // a framing failure stops observation for the rest of the stream.
+    let unreadable = 0, observed = true;
+    const parser = new SseParser(event => { try { observation.event(event); } catch { unreadable++; } });
+    const observe = (step: () => void) => {
+      if (!observed) return;
+      try { step(); }
+      catch { observed = false; app.log.warn({ code: 'stream_observation_failed', requestId, attemptId }, 'Stream forwarded without observation'); }
+    };
+    reply.hijack();
+    const outgoingHeaders: Record<string, string | string[] | number> = {};
+    for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) outgoingHeaders[name] = value;
+    reply.raw.writeHead(upstream.status, {
+      ...outgoingHeaders, 'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no',
+    });
+    reply.raw.flushHeaders();
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        run.ttfb ??= performance.now() - run.start;
+        run.touch();
+        observation.markRead();
+        observe(() => parser.push(value));
+        run.cap?.body(value);
+        if (!reply.raw.write(value)) { await once(reply.raw, 'drain', { signal }); run.touch(); }
+      }
+      if (!observed) {
+        // Every byte reached the client; only the Gateway's own accounting is incomplete.
+        run.status = 'failed'; run.errorCode = 'stream_observation_failed';
+        reply.raw.end();
+        return;
+      }
+      // EOF in the middle of an event is a truncated stream, not an observation problem.
+      try { parser.finish(); }
+      catch { throw new GatewayError(502, 'upstream_stream_truncated', 'Stream ended inside an event'); }
+      if (unreadable) app.log.warn({ code: 'stream_event_unreadable', requestId, attemptId, count: unreadable }, 'Stream events skipped by observation');
+      if (!observation.terminal) throw new GatewayError(502, 'upstream_stream_truncated', 'Stream ended without a native terminal event');
+      settle(run);
+      if (unreadable && observation.terminal !== 'failed') run.errorCode = 'stream_event_unreadable';
+      try { await bindAffinity(run); }
+      catch (e) {
+        // The complete response was already delivered; ending abnormally would invite a paid retry.
+        run.errorCode = e instanceof GatewayError ? e.code : 'affinity_write_failed';
+        app.log.error({ code: run.errorCode, requestId, attemptId }, 'Response delivered but affinity was not retained');
+      }
+      reply.raw.end();
+    } finally {
+      try { await reader.cancel(); } finally { reader.releaseLock(); }
+    }
+  }
+
+  /** Status from the native terminal event. */
+  function settle(run: Run): void {
+    const terminal = run.observation.terminal;
+    run.status = terminal === 'success' ? 'success' : terminal === 'failed' ? 'failed' : 'upstream_incomplete';
+    if (terminal === 'failed') run.errorCode = 'upstream_response_failed';
+  }
+
+  async function bindAffinity(run: Run): Promise<void> {
+    const { protocol, model, body, observation, caller } = run;
+    if (protocol === 'responses' && model.stateful && body.store !== false && observation.responseId) {
+      try { await ledger.bind(observation.responseId, caller, model.id, routeKey(model)); }
+      catch { throw new GatewayError(503, 'affinity_write_failed', 'Cannot retain response affinity safely'); }
+    }
+  }
+
+  /** Maps a failed attempt to a client error, or breaks a stream whose headers were already sent. */
+  async function failAttempt(run: Run, error: unknown, controller: AbortController, reply: FastifyReply): Promise<void> {
+    const { signal } = run;
+    if (signal.aborted) {
+      run.status = signal.reason === 'timeout' ? 'timeout' : 'cancelled';
+      run.errorCode = run.status;
+    } else run.errorCode = error instanceof GatewayError ? error.code : 'upstream_connection_failed';
+    controller.abort(run.errorCode);
+    if (reply.raw.headersSent) reply.raw.destroy();
+    else if (!reply.raw.destroyed) {
+      const code = signal.reason === 'timeout' ? 504 : error instanceof GatewayError ? error.status : 502;
+      await reply.code(code).send({ error: { type: run.errorCode, message: error instanceof GatewayError ? error.message : 'Upstream connection or stream failed; no retry performed' } });
+    }
+    app.log.warn({ code: run.errorCode, requestId: run.requestId, attemptId: run.attemptId }, 'Inference attempt did not complete');
+  }
+
+  /** Queues the attempt's ledger record; failures and overflow go to the local spool. */
+  function recordAttempt(run: Run, request: FastifyRequest): void {
+    const { observation, recovery, requestId, attemptId } = run;
+    const attempt: Attempt = {
+      createdAt: new Date().toISOString(), requestId, attemptId, caller: run.caller, model: run.model, status: run.status, httpStatus: run.httpStatus, errorCode: run.errorCode,
+      upstreamRequestId: run.upstreamRequestId, ttfbMs: run.ttfb, firstContentMs: observation.firstContentMs, durationMs: performance.now() - run.start,
+      completeness: observation.completeness, usage: observation.usage, purpose: internal(request.headers) ? 'benchmark' : config.mode === 'azure' ? 'acceptance' : 'inference',
+      thinking: run.protocol === 'messages' ? { clientMode: recovery.clientMode, policy: recovery.policy, recoveryEnabled: recovery.recoveryEnabled, droppedThinking: observation.droppedThinking, transformations: observation.transformations } : null,
+      lastContentMs: observation.lastContentMs, streamStats: observation.streamStats,
+      upstreamMeta: run.upstreamHeaders ? { ...run.upstreamHeaders, billing: observation.billing } : null,
+    };
+    if (queued >= 1000) {
+      app.log.error({ code: 'ledger_queue_full', requestId, attemptId }, 'Usage record queued to the local spool');
+      void spool?.append(attempt).catch(() => { app.log.error({ code: 'spool_write_failed', requestId, attemptId }, 'Usage record not persisted'); });
+      return;
+    }
+    queued++;
+    const write = ledger.record(attempt).catch(async () => {
+      if (spool) {
+        try { await spool.append(attempt); app.log.warn({ code: 'ledger_write_spooled', requestId, attemptId }, 'Usage record kept in the local spool'); return; }
+        catch { /* fall through to the error below */ }
+      }
+      app.log.error({ code: 'ledger_write_failed', requestId, attemptId }, 'Usage record not persisted');
+    }).finally(() => { queued--; writes.delete(write); });
+    writes.add(write);
+  }
 
   for (const protocol of ['messages', 'responses'] as const) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {
-    app.post(path, async (request, reply) => {
-      const caller = await authenticator.authenticate(request.headers, { allowClientKey: modelCall(path) });
-      const input = request.body;
-      const id = input && typeof input === 'object' && 'model' in input ? input.model : undefined;
-      const model = config.models.find(m => m.id === id);
-      if (!model) throw new GatewayError(400, 'unknown_model', 'Choose a configured platform model ID');
-      if (model.protocol !== protocol) throw new GatewayError(400, 'unsupported_protocol', 'Model does not support this protocol');
-      const beta = typeof request.headers['anthropic-beta'] === 'string' ? request.headers['anthropic-beta'] : undefined;
-      const prepared = prepare(model, input);
-      const recovery = planThinking(model, prepared, beta, compatibilitySettings.enabledFor(model.id));
-      const body = recovery.body;
-      if (body.previous_response_id !== undefined) {
-        if (typeof body.previous_response_id !== 'string') throw new GatewayError(400, 'invalid_request', 'previous_response_id must be a string');
-        let affinity;
-        try { affinity = await ledger.affinity(body.previous_response_id, caller); }
-        catch { throw new GatewayError(503, 'affinity_unavailable', 'Cannot safely resolve response affinity'); }
-        if (!affinity || affinity.model_id !== model.id || affinity.route_key !== routeKey(model))
-          throw new GatewayError(409, 'response_affinity_mismatch', 'Prior response is unknown, expired, belongs to another caller, or uses another deployment');
-      }
-      const requestId = randomUUID(), attemptId = randomUUID(), start = performance.now();
-      const observation = new Observation(protocol, start);
-      const cap = capture.start(attemptId, caller, { method: request.method, url: request.url, headers: request.headers, body: input });
-      let status = 'failed', errorCode: string | null = null, httpStatus: number | null = null;
-      let ttfb: number | null = null, upstreamRequestId: string | null = null;
-      let upstreamHeaders: { servedModel: string | null; region: string | null; processedTier: string | null; rateLimit: RateLimit | null } | null = null;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort('timeout'), config.timeoutMs);
-      const disconnect = () => { if (!reply.raw.writableEnded) controller.abort('cancelled'); };
-      reply.raw.on('close', disconnect);
-      request.raw.on('aborted', disconnect);
-      const signal = controller.signal;
-      try {
-        // Credentials can fail without consuming a paid upstream attempt.
-        const authorization = await auth(model, signal);
-        await options.guard?.reserve(model, body);
-        const headers: Record<string, string> = { 'content-type': 'application/json', accept: body.stream ? 'text/event-stream' : 'application/json' };
-        if (authorization) headers.authorization = authorization;
-        if (protocol === 'messages') {
-          headers['anthropic-version'] = typeof request.headers['anthropic-version'] === 'string' ? request.headers['anthropic-version'] : '2023-06-01';
-          if (recovery.beta) headers['anthropic-beta'] = recovery.beta;
-        }
-        const payload = JSON.stringify(body);
-        cap?.upstream(model.endpoint, headers, payload);
-        const upstream = await fetch(model.endpoint, { method: 'POST', headers, body: payload, signal, redirect: 'error' });
-        cap?.response(upstream.status, upstream.headers, upstream.ok && body.stream === true);
-        httpStatus = upstream.status;
-        upstreamRequestId = safeId(upstream.headers.get('request-id') ?? upstream.headers.get('x-request-id'));
-        upstreamHeaders = { servedModel: safeLabel(upstream.headers.get('x-ms-served-model')), region: safeLabel(upstream.headers.get('x-ms-region')), processedTier: safeLabel(upstream.headers.get('azureai-processed-tier')), rateLimit: rateLimit(upstream.headers) };
-        reply.header('x-gateway-request-id', requestId).header('x-gateway-attempt-id', attemptId);
-        if (upstreamRequestId) reply.header('x-upstream-request-id', upstreamRequestId);
-        if (upstream.status === 401) { if (usesConnection(model)) connections?.rejected({ ...model, connection: model.connection ?? 'default' }); else identity.upstreamRejected(authorization); }
-        if (!upstream.ok) {
-          let value: unknown;
-          try { const raw = await readBounded(upstream, 1024 * 1024); cap?.body(raw); value = JSON.parse(raw); }
-          catch (e) { if (signal.aborted) throw e; value = null; }
-          const error = safeUpstreamError(value, upstream.status, { policy: recovery.policy, clientMode: recovery.clientMode, recoveryEnabled: recovery.recoveryEnabled, supported: supportsThinkingBinding(model) });
-          errorCode = error.code;
-          const retryAfter = upstream.headers.get('retry-after');
-          if (retryAfter && /^\d{1,8}$/.test(retryAfter)) reply.header('retry-after', retryAfter);
-          return reply.code(upstream.status).send({ type: 'error', error: { type: error.code, message: error.message } });
-        }
-        if (body.stream !== true) {
-          const text = await readBounded(upstream, 8 * 1024 * 1024, () => { ttfb ??= performance.now() - start; });
-          cap?.body(text);
-          const parsed: unknown = JSON.parse(text);
-          observation.json(parsed);
-          await bind();
-          status = observation.terminal === 'success' ? 'success' : observation.terminal === 'failed' ? 'failed' : 'upstream_incomplete';
-          if (observation.terminal === 'failed') errorCode = 'upstream_response_failed';
-          return reply.code(upstream.status).type('application/json').send(text);
-        }
-        if (!upstream.headers.get('content-type')?.includes('text/event-stream') || !upstream.body)
-          throw new GatewayError(502, 'invalid_upstream_stream', 'Upstream did not return SSE');
-        const parser = new SseParser(event => observation.event(event));
-        reply.hijack();
-        const outgoingHeaders: Record<string, string | string[] | number> = {};
-        for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) outgoingHeaders[name] = value;
-        reply.raw.writeHead(upstream.status, {
-          ...outgoingHeaders, 'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no',
-        });
-        reply.raw.flushHeaders();
-        const reader = upstream.body.getReader();
+      app.post(path, async (request, reply) => {
+        const resolved = await resolveInference(protocol, path, request);
+        const controller = new AbortController();
+        const start = performance.now();
+        const attemptId = randomUUID();
+        // Idle timer: reset by every upstream chunk and every completed client drain; plus a hard cap.
+        const timer = setTimeout(() => controller.abort('timeout'), config.timeoutMs);
+        const deadline = setTimeout(() => controller.abort('timeout'), Math.max(config.maxDurationMs, config.timeoutMs));
+        const run: Run = {
+          ...resolved, protocol, requestId: randomUUID(), attemptId, start,
+          observation: new Observation(protocol, start),
+          cap: capture.start(attemptId, resolved.caller, { method: request.method, url: request.url, headers: request.headers, body: resolved.input }),
+          signal: controller.signal, touch: () => { timer.refresh(); },
+          status: 'failed', errorCode: null, httpStatus: null, ttfb: null, upstreamRequestId: null, upstreamHeaders: null,
+        };
+        const disconnect = () => { if (!reply.raw.writableEnded) controller.abort('cancelled'); };
+        reply.raw.on('close', disconnect);
+        request.raw.on('aborted', disconnect);
         try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            ttfb ??= performance.now() - start;
-            observation.markRead();
-            parser.push(value);
-            cap?.body(value);
-            if (!reply.raw.write(value)) await once(reply.raw, 'drain', { signal });
-          }
-          parser.finish();
-          if (!observation.terminal) throw new GatewayError(502, 'upstream_stream_truncated', 'Stream ended without a native terminal event');
-          await bind();
-          status = observation.terminal === 'success' ? 'success' : observation.terminal === 'failed' ? 'failed' : 'upstream_incomplete';
-          if (observation.terminal === 'failed') errorCode = 'upstream_response_failed';
-          reply.raw.end();
+          const { upstream } = await callUpstream(run, request, reply);
+          if (!upstream.ok) return await forwardError(run, upstream, reply);
+          if (run.body.stream !== true) return await forwardJson(run, upstream, reply);
+          await forwardStream(run, upstream, reply);
+        } catch (e) {
+          await failAttempt(run, e, controller, reply);
         } finally {
-          try { await reader.cancel(); } finally { reader.releaseLock(); }
+          clearTimeout(timer);
+          clearTimeout(deadline);
+          run.cap?.finish();
+          reply.raw.off('close', disconnect);
+          request.raw.off('aborted', disconnect);
+          recordAttempt(run, request);
         }
-      } catch (e) {
-        if (signal.aborted) {
-          status = signal.reason === 'timeout' ? 'timeout' : 'cancelled';
-          errorCode = status;
-        } else errorCode = e instanceof GatewayError ? e.code : 'upstream_connection_failed';
-        controller.abort(errorCode);
-        if (reply.raw.headersSent) reply.raw.destroy();
-        else if (!reply.raw.destroyed) {
-          const code = signal.reason === 'timeout' ? 504 : e instanceof GatewayError ? e.status : 502;
-          await reply.code(code).send({ error: { type: errorCode, message: e instanceof GatewayError ? e.message : 'Upstream connection or stream failed; no retry performed' } });
-        }
-        app.log.warn({ code: errorCode, requestId, attemptId }, 'Inference attempt did not complete');
-      } finally {
-        clearTimeout(timer);
-        cap?.finish();
-        reply.raw.off('close', disconnect);
-        request.raw.off('aborted', disconnect);
-        const attempt: Attempt = { requestId, attemptId, caller, model, status, httpStatus, errorCode, upstreamRequestId, ttfbMs: ttfb, firstContentMs: observation.firstContentMs, durationMs: performance.now() - start, completeness: observation.completeness, usage: observation.usage, purpose: internal(request.headers) ? 'benchmark' : config.mode === 'azure' ? 'acceptance' : 'inference',
-          thinking: protocol === 'messages' ? { clientMode: recovery.clientMode, policy: recovery.policy, recoveryEnabled: recovery.recoveryEnabled, droppedThinking: observation.droppedThinking, transformations: observation.transformations } : null,
-          lastContentMs: observation.lastContentMs, streamStats: observation.streamStats,
-          upstreamMeta: upstreamHeaders ? { ...upstreamHeaders, billing: observation.billing } : null };
-        if (queued >= 1000) {
-          app.log.error({ code: 'ledger_queue_full', requestId, attemptId }, 'Usage record queued to the local spool');
-          void spool?.append(attempt).catch(() => { app.log.error({ code: 'spool_write_failed', requestId, attemptId }, 'Usage record not persisted'); });
-        }
-        else {
-          queued++;
-          const write = ledger.record(attempt).catch(async () => {
-            if (spool) {
-              try { await spool.append(attempt); app.log.warn({ code: 'ledger_write_spooled', requestId, attemptId }, 'Usage record kept in the local spool'); return; }
-              catch { /* fall through to the error below */ }
-            }
-            app.log.error({ code: 'ledger_write_failed', requestId, attemptId }, 'Usage record not persisted');
-          }).finally(() => { queued--; writes.delete(write); });
-          writes.add(write);
-        }
-      }
-      async function bind(): Promise<void> {
-        if (protocol === 'responses' && model!.stateful && body.store !== false && observation.responseId) {
-          try { await ledger.bind(observation.responseId, caller, model!.id, routeKey(model!)); }
-          catch { throw new GatewayError(503, 'affinity_write_failed', 'Cannot retain response affinity safely'); }
-        }
-      }
-    });
+      });
     }
   }
   return app;
@@ -552,6 +644,18 @@ function rateLimit(h: Headers): RateLimit | null {
   return Object.values(r).some(v => v !== null) ? r : null;
 }
 function safeLabel(value: string | null): string | null { return value && /^[A-Za-z0-9_.: -]{1,100}$/.test(value) ? value : null; }
+type Protocol = 'messages' | 'responses';
+/** Mutable state of one inference attempt, shared by the steps of the handler. */
+interface Run {
+  protocol: Protocol; caller: string; model: Model; input: unknown; recovery: ThinkingPlan; body: ThinkingPlan['body'];
+  requestId: string; attemptId: string; start: number; observation: Observation; cap: CaptureHandle | null;
+  signal: AbortSignal; touch: () => void;
+  status: string; errorCode: string | null; httpStatus: number | null; ttfb: number | null; upstreamRequestId: string | null;
+  upstreamHeaders: { servedModel: string | null; region: string | null; processedTier: string | null; rateLimit: RateLimit | null } | null;
+}
+function decodedPath(raw: string): string {
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
 async function readBounded(response: Response, limit: number, first?: () => void): Promise<string> {
   if (!response.body) throw new GatewayError(502, 'empty_upstream_body', 'Upstream returned an empty body');
   const reader = response.body.getReader();

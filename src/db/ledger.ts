@@ -1,4 +1,5 @@
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
+import { acquirePidLock } from '../pid-lock.ts';
 import { dirname } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
@@ -42,6 +43,8 @@ export interface Ledger {
 export interface Database {
   query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
   exec(sql: string): Promise<unknown>;
+  /** Runs a multi-statement script in one transaction, without the short per-query timeout. */
+  transaction(sql: string): Promise<void>;
   /** Embedded PGlite only: a gzip tarball of the data directory for backups. */
   dump?(): Promise<Blob>;
   close(): Promise<void>;
@@ -52,50 +55,58 @@ export interface Database {
  */
 export async function openDatabase(url?: string, dataDir?: string): Promise<Database> {
   if (url) {
-    const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 3000 });
-    return { query: (s, p) => pool.query(s, p), exec: s => pool.query(s), close: () => pool.end() };
+    // Short timeouts keep request-path writes from hanging; list and export reads get more room.
+    const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 15000 });
+    const transaction = async (sql: string) => {
+      // A dedicated client without query_timeout: index builds on a large table can take a while.
+      const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        try { await client.query(sql); await client.query('COMMIT'); }
+        catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; }
+      } finally { await client.end(); }
+    };
+    return { query: (s, p) => pool.query(s, p), exec: s => pool.query(s), transaction, close: () => pool.end() };
   }
   if (!dataDir) {
     const db = new PGlite();
-    return { query: (s, p) => db.query<Record<string, unknown>>(s, p), exec: s => db.exec(s), close: () => db.close(), dump: () => db.dumpDataDir('gzip') };
+    return { query: (s, p) => db.query<Record<string, unknown>>(s, p), exec: s => db.exec(s), transaction: s => pgliteTransaction(db, s), close: () => db.close(), dump: () => db.dumpDataDir('gzip') };
   }
   const release = await lockDataDir(dataDir);
   let db: PGlite;
   try { db = new PGlite(dataDir); await db.waitReady; }
   catch (e) { await release(); throw e; }
   return {
-    query: (s, p) => db.query<Record<string, unknown>>(s, p), exec: s => db.exec(s), dump: () => db.dumpDataDir('gzip'),
+    query: (s, p) => db.query<Record<string, unknown>>(s, p), exec: s => db.exec(s), transaction: s => pgliteTransaction(db, s), dump: () => db.dumpDataDir('gzip'),
     close: async () => { try { await db.close(); } finally { await release(); } },
   };
 }
+async function pgliteTransaction(db: PGlite, sql: string): Promise<void> { await db.transaction(async tx => { await tx.exec(sql); }); }
 // PGlite's files must have a single writer. A lock left by a killed process is reclaimed only
-// when its recorded PID is no longer running.
+// when its recorded holder is no longer running (see acquirePidLock).
 const openDataDirs = new Set<string>();
 async function lockDataDir(dataDir: string): Promise<() => Promise<void>> {
   const path = `${dataDir}.lock`;
   if (openDataDirs.has(path)) throw new Error('Ledger data directory is in use by this process');
   await mkdir(dirname(path), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await writeFile(path, String(process.pid), { flag: 'wx', mode: 0o600 });
-      openDataDirs.add(path);
-      return async () => { openDataDirs.delete(path); await unlink(path).catch(() => {}); };
-    } catch (e) {
-      if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e;
-      const pid = Number((await readFile(path, 'utf8').catch(() => '')).trim());
-      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && running(pid))
-        throw new Error(`Ledger data directory is in use by process ${pid}`);
-      await unlink(path).catch(() => {});
-    }
-  }
-  throw new Error('Could not lock the ledger data directory');
+  await acquirePidLock(path, { reclaimWithoutPid: true, ownPidIsStale: true, busy: pid => pid ? `Ledger data directory is in use by process ${pid}` : 'Could not lock the ledger data directory' });
+  openDataDirs.add(path);
+  return async () => { openDataDirs.delete(path); await unlink(path).catch(() => {}); };
 }
-function running(pid: number): boolean {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return e instanceof Error && 'code' in e && e.code === 'EPERM'; }
-}
+/**
+ * Applies each migration that is not yet recorded in schema_migrations, one transaction per file, so
+ * a migration runs exactly once and a failed one leaves nothing half-applied.
+ */
 export async function migrate(db: Database): Promise<void> {
-  for (const file of migrations) await db.exec(await readFile(new URL(`./${file}`, import.meta.url), 'utf8'));
+  await db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+  const applied = new Set((await db.query('SELECT version FROM schema_migrations')).rows.map(r => Number(r.version)));
+  for (const file of migrations) {
+    const version = Number.parseInt(file, 10);
+    if (applied.has(version)) continue;
+    const sql = await readFile(new URL(`./${file}`, import.meta.url), 'utf8');
+    await db.transaction(`${sql}\nINSERT INTO schema_migrations(version) VALUES (${version}) ON CONFLICT DO NOTHING;`);
+  }
 }
 export class SqlLedger implements Ledger {
   private db: Database;
@@ -121,7 +132,8 @@ export class SqlLedger implements Ledger {
   }
   /** Deletes attempts created before the cutoff, then requests left without attempts and expired affinity. */
   async purge(before: Date): Promise<number> {
-    const deleted = (await this.db.query('DELETE FROM attempts WHERE created_at < $1::timestamptz RETURNING attempt_id', [before.toISOString()])).rows.length;
+    // Counted in the database instead of returning every deleted ID.
+    const deleted = Number((await this.db.query('WITH d AS (DELETE FROM attempts WHERE created_at < $1::timestamptz RETURNING 1) SELECT count(*) AS n FROM d', [before.toISOString()])).rows[0]?.n ?? 0);
     await this.db.query('DELETE FROM requests r WHERE NOT EXISTS (SELECT 1 FROM attempts a WHERE a.request_id = r.request_id)');
     await this.db.query('DELETE FROM response_affinity WHERE expires_at < now()');
     await this.db.query('DELETE FROM request_captures WHERE created_at < $1::timestamptz', [before.toISOString()]);

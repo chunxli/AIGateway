@@ -32,11 +32,16 @@ export function reconcile(input: {
   rows: Record<string, unknown>[]; ledgerTruncated: boolean;
 }): Reconciliation {
   const mine = input.accounts.filter(a => a.connectionId === input.connectionId);
-  const keyFor = (a: InventoryAccount) => [a.name, a.subdomain, host(a.endpoint)].filter((v): v is string => !!v).map(v => v.toLowerCase());
+  // Lookup tables built once: this runs for up to MAX_LIST ledger rows.
+  const byKey = new Map<string, InventoryAccount>();
+  for (const a of input.accounts)
+    for (const k of [a.name, a.subdomain, host(a.endpoint)]) if (k && !byKey.has(k.toLowerCase())) byKey.set(k.toLowerCase(), a);
+  const modelHost = new Map(input.models.map(m => [m.id, host(m.endpoint)?.toLowerCase() ?? null]));
   const owner = (row: Record<string, unknown>): InventoryAccount | null => {
-    const model = input.models.find(m => m.id === row.model_id);
-    const names = [typeof row.resource === 'string' ? row.resource.toLowerCase() : null, host(model?.endpoint)].filter(Boolean);
-    return input.accounts.find(a => keyFor(a).some(k => names.includes(k))) ?? null;
+    const resource = typeof row.resource === 'string' ? byKey.get(row.resource.toLowerCase()) : undefined;
+    if (resource) return resource;
+    const h = modelHost.get(String(row.model_id));
+    return (h && byKey.get(h)) || null;
   };
   const cost = input.cost && input.cost.status === 'ok' && input.cost.month === input.month ? input.cost : null;
   const out = new Map<string, ReconcileRow>();

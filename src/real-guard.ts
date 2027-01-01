@@ -1,8 +1,10 @@
-import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Model } from './config.ts';
 import { GatewayError } from './providers.ts';
+import { writeFileAtomic } from './atomic-file.ts';
+import { acquirePidLock } from './pid-lock.ts';
 
 interface Counts { total: number; opus: number; image: number; reasoning: number }
 const countLimit = z.number().int().nonnegative().nullable();
@@ -55,17 +57,17 @@ export class RealGuard {
         .some(key => this.limits[key] !== null && (nextLimits[key] === null || nextLimits[key]! > this.limits[key]!));
       if (increased && !confirmedIncrease)
         throw new GatewayError(409, 'quota_increase_confirmation_required', 'Confirm the cost risk before increasing a limit or setting it to unlimited.');
-      try { await writeFile(join(this.directory, 'real-limits.json'), JSON.stringify(nextLimits), { mode: 0o600 }); }
+      try { await writeFileAtomic(join(this.directory, 'real-limits.json'), JSON.stringify(nextLimits)); }
       catch { throw new GatewayError(503, 'quota_persistence_failed', 'Could not save quota limits; active limits were not changed.'); }
       this.limits = nextLimits;
     });
     this.queue = task.catch(() => {});
     return task;
   }
-  async reserve(model: Model, body: Record<string, unknown>): Promise<void> {
+  /** `serialized` is the exact upstream payload when the caller already has it, to avoid a second stringify. */
+  async reserve(model: Model, body: Record<string, unknown>, serialized = JSON.stringify(body)): Promise<void> {
     const output = body[model.protocol === 'messages' ? 'max_tokens' : 'max_output_tokens'];
     const opus = model.baseModel.toLowerCase().includes('opus');
-    const serialized = JSON.stringify(body);
     const image = /"type"\s*:\s*"(image|input_image)"/.test(serialized);
     const thinking = body.thinking && typeof body.thinking === 'object' && 'type' in body.thinking ? body.thinking.type : undefined;
     const reasoningEffort = body.reasoning && typeof body.reasoning === 'object' && 'effort' in body.reasoning ? body.reasoning.effort : undefined;
@@ -89,13 +91,14 @@ export class RealGuard {
           (this.limits.image !== null && next.image > this.limits.image) ||
           (this.limits.reasoning !== null && next.reasoning > this.limits.reasoning))
         throw new GatewayError(429, 'acceptance_budget_exhausted', 'Local request count limit reached. Raise or remove it in Portal > 额度设置.');
-      await writeFile(join(this.directory, 'real-counts.json'), JSON.stringify(next), { mode: 0o600 });
+      // Atomic: a crash mid-write must not leave a counter file that blocks the next start.
+      await writeFileAtomic(join(this.directory, 'real-counts.json'), JSON.stringify(next));
       this.counts = next;
     });
     this.queue = task.catch(() => { /* Rejection is propagated to the caller; subsequent reservations remain possible. */ });
     return task;
   }
-  async close(): Promise<void> { await this.queue; await unlink(join(this.directory, 'real.lock')); }
+  async close(): Promise<void> { await this.queue; held.delete(resolve(this.directory, 'real.lock')); await unlink(join(this.directory, 'real.lock')); }
 }
 
 /**
@@ -103,19 +106,12 @@ export class RealGuard {
  * whose process is gone is reclaimed, so an automatic start at logon is not blocked. A lock without a
  * PID (older versions) or held by a running process is never taken over.
  */
+// Holders in this process are tracked here, so a lock file carrying our own PID is a leftover (after
+// a reboot, or a container restart where the Gateway is PID 1 again) and can be reclaimed.
+const held = new Set<string>();
 async function lock(path: string): Promise<void> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try { await writeFile(path, String(process.pid), { flag: 'wx', mode: 0o600 }); return; }
-    catch (e) {
-      if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e;
-      const pid = Number((await readFile(path, 'utf8').catch(() => '')).trim());
-      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || alive(pid)) throw new Error('Another real-upstream Gateway holds the lock');
-      await unlink(path).catch(() => {});
-    }
-  }
-  throw new Error('Could not acquire the real-upstream lock');
-}
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return e instanceof Error && 'code' in e && e.code === 'EPERM'; }
+  const key = resolve(path);
+  if (held.has(key)) throw new Error('Another real-upstream Gateway holds the lock');
+  await acquirePidLock(path, { reclaimWithoutPid: false, ownPidIsStale: true, busy: () => 'Another real-upstream Gateway holds the lock' });
+  held.add(key);
 }

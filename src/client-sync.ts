@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Config } from './config.ts';
 import { clientConfigs } from './clients.ts';
 import { object } from './observation.ts';
 import { GatewayError } from './providers.ts';
+import { writeFileAtomic } from './atomic-file.ts';
 
 export type ClientKind = 'vscode' | 'vscode-insiders' | 'cli';
 export interface ClientTarget { kind: ClientKind; label: string; path: string; settingsPath?: string }
@@ -22,7 +23,8 @@ const VSCODE_PROVIDER = 'AI Gateway';
 const CLI_PROVIDERS = ['ai-gateway-messages', 'ai-gateway-responses'];
 const sha = (text: string | null) => text === null ? 'missing' : createHash('sha256').update(text).digest('hex');
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const emptyChanges = (): ClientChanges => ({ add: [], update: [], remove: [], unchanged: [], keptUnknownLimits: [], otherProviders: [], omitted: [], credential: false });
+const emptyChanges = (): ClientChanges => ({ add: [], update: [], remove: [], unchanged: [], keptUnknownLimits: [], otherProviders: [], omitted: [], credential: false });
+
 
 /** Fixed client files only: the Portal can never choose an arbitrary path to write. */
 export function defaultClientTargets(): ClientTarget[] {
@@ -142,12 +144,70 @@ async function byokSetting(target: ClientTarget): Promise<boolean | null> {
   if (!target.settingsPath) return null;
   const text = await readText(target.settingsPath).catch(() => null);
   if (text === null) return false;
-  // settings.json is JSONC; a narrow read-only match is enough to report the setting.
-  const m = /"chat\.agentHost\.byokModels\.enabled"\s*:\s*(true|false)/.exec(text);
-  return m ? m[1] === 'true' : false;
+  return findJsoncBoolean(text, BYOK_NAME)?.value ?? false;
 }
 
-const BYOK_KEY = '"chat.agentHost.byokModels.enabled"';
+/**
+ * Finds a top-level boolean property in JSONC text, skipping comments and strings, so a commented-out
+ * line or the same text inside a string value is never taken for the setting.
+ */
+export function findJsoncBoolean(text: string, name: string): { start: number; end: number; value: boolean } | null {
+  let depth = 0;
+  let i = 0;
+  const skip = () => {
+    for (;;) {
+      while (i < text.length && /\s/.test(text[i]!)) i++;
+      if (text.startsWith('//', i)) { const n = text.indexOf('\n', i); i = n < 0 ? text.length : n + 1; }
+      else if (text.startsWith('/*', i)) { const n = text.indexOf('*/', i + 2); i = n < 0 ? text.length : n + 2; }
+      else return;
+    }
+  };
+  const string = (): string | null => {
+    const start = i++;
+    while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    i++;
+    try { return JSON.parse(text.slice(start, i)) as string; } catch { return null; }
+  };
+  while (i < text.length) {
+    skip();
+    const c = text[i];
+    if (c === undefined) break;
+    if (c === '"') {
+      const key = string();
+      if (depth !== 1 || key !== name) continue;
+      skip();
+      if (text[i] !== ':') continue;
+      i++;
+      skip();
+      const m = /^(true|false)\b/.exec(text.slice(i, i + 6));
+      if (m) return { start: i, end: i + m[1]!.length, value: m[1] === 'true' };
+      continue;
+    }
+    if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
+    i++;
+  }
+  return null;
+}
+
+/** Keeps the newest few Gateway backups of a client file; older ones are deleted. */
+async function pruneBackups(path: string, keep = 5): Promise<void> {
+  const prefix = `${basename(path)}.ai-gateway.backup-`;
+  const names = (await readdir(dirname(path)).catch(() => [] as string[])).filter(n => n.startsWith(prefix)).sort();
+  for (const name of names.slice(0, Math.max(0, names.length - keep))) await unlink(join(dirname(path), name)).catch(() => {});
+}
+async function backupAndWrite(path: string, original: string | null, next: string, mode: number): Promise<string | null> {
+  await mkdir(dirname(path), { recursive: true });
+  let backup: string | null = null;
+  // The backup is the exact text the change was planned against, not whatever is on disk by now.
+  if (original !== null) { backup = `${path}.ai-gateway.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`; await writeFile(backup, original, { mode }); }
+  await writeFileAtomic(path, next, mode);
+  await pruneBackups(path);
+  return backup;
+}
+
+const BYOK_NAME = 'chat.agentHost.byokModels.enabled';
+const BYOK_KEY = JSON.stringify(BYOK_NAME);
 /**
  * Turns on chat.agentHost.byokModels.enabled in the VS Code user settings, on explicit confirmation.
  * settings.json is JSONC (comments, trailing commas), so it is edited as text: an existing value is
@@ -160,9 +220,9 @@ export async function enableByokSetting(target: ClientTarget): Promise<{ backup:
   let next: string;
   if (text === null || !text.trim()) next = `{\n  ${BYOK_KEY}: true\n}\n`;
   else {
-    const existing = /("chat\.agentHost\.byokModels\.enabled"\s*:\s*)(true|false)/.exec(text);
-    if (existing?.[2] === 'true') return { backup: null };
-    if (existing) next = text.slice(0, existing.index) + existing[1] + 'true' + text.slice(existing.index + existing[0].length);
+    const existing = findJsoncBoolean(text, BYOK_NAME);
+    if (existing?.value === true) return { backup: null };
+    if (existing) next = text.slice(0, existing.start) + 'true' + text.slice(existing.end);
     else {
       // The top-level object must open after nothing but whitespace and comments.
       const open = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*\{/.exec(text);
@@ -170,29 +230,25 @@ export async function enableByokSetting(target: ClientTarget): Promise<{ backup:
       const at = open[0].length;
       const empty = /^\s*\}/.test(text.slice(at));
       const indent = /\n([ \t]+)"/.exec(text.slice(at))?.[1] ?? '  ';
-      next = text.slice(0, at) + `\n${indent}${BYOK_KEY}: true${empty ? '' : ','}` + text.slice(at);
+      const eol = text.includes('\r\n') ? '\r\n' : '\n';
+      next = text.slice(0, at) + `${eol}${indent}${BYOK_KEY}: true${empty ? '' : ','}` + text.slice(at);
     }
   }
-  let backup: string | null = null;
-  try {
-    await mkdir(dirname(target.settingsPath), { recursive: true });
-    if (text !== null) { backup = `${target.settingsPath}.ai-gateway.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`; await copyFile(target.settingsPath, backup); }
-    const temp = `${target.settingsPath}.ai-gateway.tmp`;
-    await writeFile(temp, next);
-    await rename(temp, target.settingsPath);
-  } catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write VS Code settings; the original file was not changed.'); }
-  return { backup };
+  try { return { backup: await backupAndWrite(target.settingsPath, text, next, 0o644) }; }
+  catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write VS Code settings; the original file was not changed.'); }
 }
 
 export async function planClient(target: ClientTarget, config: Config): Promise<ClientPlan> {
+  return (await planFrom(target, config, await readText(target.path))).plan;
+}
+async function planFrom(target: ClientTarget, config: Config, text: string | null): Promise<{ plan: ClientPlan; next: unknown }> {
   const generated = clientConfigs(config);
   const ids = config.models.map(m => m.id);
-  const text = await readText(target.path);
   const base = { kind: target.kind, label: target.label, path: target.path, exists: text !== null, hash: sha(text), byokSetting: await byokSetting(target), existing: {} as ClientPlan['existing'] };
   let parsed: unknown = null;
   if (text !== null && text.trim()) {
     try { parsed = JSON.parse(text); base.existing = existingValues(target.kind, parsed); }
-    catch { return { ...base, status: 'invalid', error: '文件不是严格 JSON（可能含注释或尾随逗号），无法在保留原内容的前提下自动修改，请手动合并。', upToDate: false, changes: emptyChanges(), preview: null }; }
+    catch { return { next: null, plan: { ...base, status: 'invalid', error: '文件不是严格 JSON（可能含注释或尾随逗号），无法在保留原内容的前提下自动修改，请手动合并。', upToDate: false, changes: emptyChanges(), preview: null } }; }
   }
   try {
     const { next, changes } = target.kind === 'cli' ? syncCli(parsed, generated, ids) : syncVscode(parsed, generated, ids);
@@ -201,29 +257,21 @@ export async function planClient(target: ClientTarget, config: Config): Promise<
       ? { providers: (next as { providers: unknown[] }).providers.filter(p => CLI_PROVIDERS.includes(String(object(p).name))), models: (next as { models: unknown[] }).models.filter(m => CLI_PROVIDERS.includes(String(object(m).provider))) }
       : (next as unknown[]).find(p => object(p).name === VSCODE_PROVIDER);
     const upToDate = text !== null && !changes.add.length && !changes.update.length && !changes.remove.length && same(JSON.parse(text), next);
-    return { ...base, status: 'ok', error: null, upToDate, changes, preview };
+    return { next, plan: { ...base, status: 'ok', error: null, upToDate, changes, preview } };
   } catch (e) {
-    return { ...base, status: 'invalid', error: e instanceof GatewayError ? e.message : '无法解析该文件。', upToDate: false, changes: emptyChanges(), preview: null };
+    return { next: null, plan: { ...base, status: 'invalid', error: e instanceof GatewayError ? e.message : '无法解析该文件。', upToDate: false, changes: emptyChanges(), preview: null } };
   }
 }
 
 /** Writes the planned file after a timestamped backup. Refuses when the file changed since the preview. */
 export async function applyClient(target: ClientTarget, config: Config, expectedHash: unknown): Promise<{ plan: ClientPlan; backup: string | null }> {
-  const plan = await planClient(target, config);
+  // One read: the hash check, the merge and the backup all use the same text.
+  const text = await readText(target.path);
+  const { plan, next } = await planFrom(target, config, text);
   if (plan.status !== 'ok') throw new GatewayError(400, 'client_file_invalid', plan.error ?? 'The client file cannot be updated automatically.');
   if (typeof expectedHash !== 'string' || expectedHash !== plan.hash) throw new GatewayError(409, 'client_file_changed', 'The file changed since the preview. Review the new preview and confirm again.');
-  const text = await readText(target.path);
-  const parsed = text?.trim() ? JSON.parse(text) : null;
-  const generated = clientConfigs(config);
-  const ids = config.models.map(m => m.id);
-  const next = target.kind === 'cli' ? syncCli(parsed, generated, ids).next : syncVscode(parsed, generated, ids).next;
-  let backup: string | null = null;
-  try {
-    await mkdir(dirname(target.path), { recursive: true });
-    if (text !== null) { backup = `${target.path}.ai-gateway.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`; await copyFile(target.path, backup); }
-    const temp = `${target.path}.ai-gateway.tmp`;
-    await writeFile(temp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-    await rename(temp, target.path);
-  } catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write the client configuration; the original file was not changed.'); }
+  let backup: string | null;
+  try { backup = await backupAndWrite(target.path, text, JSON.stringify(next, null, 2) + '\n', 0o600); }
+  catch { throw new GatewayError(503, 'client_file_write_failed', 'Could not write the client configuration; the original file was not changed.'); }
   return { plan: await planClient(target, config), backup };
 }

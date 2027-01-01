@@ -1,7 +1,8 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { object } from './observation.ts';
 import { GatewayError } from './providers.ts';
+import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
 import { MANAGEMENT_SCOPE, type AzureConnections } from './connections.ts';
 
 const ARM = 'https://management.azure.com';
@@ -38,6 +39,7 @@ export class CostMonitor {
   private readonly fetcher: typeof fetch;
   private settings: z.infer<typeof settingsSchema> = { thresholds: {}, acknowledged: {}, results: {} };
   private running = new Map<string, Promise<CostResult>>();
+  private readonly serial = new SerialQueue();
   constructor(connections: AzureConnections, path: string, fetcher?: typeof fetch) { this.connections = connections; this.path = path; this.fetcher = fetcher ?? fetch; }
   static async load(connections: AzureConnections, path: string, fetcher?: typeof fetch): Promise<CostMonitor> {
     const m = new CostMonitor(connections, path, fetcher);
@@ -72,7 +74,8 @@ export class CostMonitor {
   /** Latest stored result for one connection, or null. */
   result(connectionId: string): CostResult | null { return (this.settings.results[connectionId] as CostResult | undefined) ?? null; }
 
-  async setThreshold(connectionId: string, value: unknown) {
+  setThreshold(connectionId: string, value: unknown) { return this.serial.run(() => this.setThresholdNow(connectionId, value)); }
+  private async setThresholdNow(connectionId: string, value: unknown) {
     this.connections.get(connectionId);
     if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1e9))
       throw new GatewayError(400, 'invalid_threshold', 'Threshold must be a positive amount in the billing currency, or null to remove it.');
@@ -81,7 +84,8 @@ export class CostMonitor {
     await this.save({ ...this.settings, thresholds });
     return this.state();
   }
-  async acknowledge(connectionId: string) {
+  acknowledge(connectionId: string) { return this.serial.run(() => this.acknowledgeNow(connectionId)); }
+  private async acknowledgeNow(connectionId: string) {
     const threshold = this.settings.thresholds[connectionId];
     if (!threshold) return this.state();
     await this.save({ ...this.settings, acknowledged: { ...this.settings.acknowledged, [connectionId]: `${month()}:${threshold}` } });
@@ -97,7 +101,8 @@ export class CostMonitor {
       if (!task) { task = this.query(id).finally(() => this.running.delete(id)); this.running.set(id, task); }
       results.push(await task);
     }
-    if (results.length) await this.save({ ...this.settings, results: { ...this.settings.results, ...Object.fromEntries(results.map(r => [r.connectionId, this.merge(r)])) } });
+    // Built inside the queue so a threshold saved meanwhile is kept.
+    if (results.length) await this.serial.run(() => this.save({ ...this.settings, results: { ...this.settings.results, ...Object.fromEntries(results.map(r => [r.connectionId, this.merge(r)])) } }));
     return results;
   }
   /** A failed refresh keeps the last successful figure of the same month, so totals and alerts are not lost. */
@@ -135,6 +140,8 @@ export class CostMonitor {
         if (Array.isArray(props.rows)) rows.push(...props.rows.filter(Array.isArray) as unknown[][]);
         url = typeof props.nextLink === 'string' && props.nextLink.startsWith(`${ARM}/`) ? props.nextLink : null;
       }
+      // A total built from some of the pages would understate the month and could miss an alert.
+      if (url) return { ...base, error: '费用明细超过 10 页，合计不完整，本次未更新' };
       const ci = columns.indexOf('cost') >= 0 ? columns.indexOf('cost') : columns.findIndex(n => n.includes('cost'));
       const si = columns.indexOf('servicename'), ri = columns.indexOf('resourceid'), cu = columns.indexOf('currency');
       if (ci < 0) return { ...base, error: 'Cost Management 返回的数据中没有费用列' };
@@ -154,8 +161,7 @@ export class CostMonitor {
   }
 
   private async save(next: z.infer<typeof settingsSchema>): Promise<void> {
-    const temp = `${this.path}.tmp`;
-    try { await writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600 }); await rename(temp, this.path); }
+    try { await writeFileAtomic(this.path, JSON.stringify(next, null, 2)); }
     catch { throw new GatewayError(503, 'cost_persistence_failed', 'Could not save cost settings; nothing was changed.'); }
     this.settings = next;
   }

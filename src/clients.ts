@@ -1,8 +1,6 @@
-import { readFile, writeFile, copyFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, type Config } from './config.ts';
-import { object } from './observation.ts';
 
 export function clientConfigs(config: Config) {
   const unsupportedEffort: string[] = [];
@@ -36,33 +34,24 @@ export function clientConfigs(config: Config) {
     },
   };
 }
-export function mergeClient(kind: 'vscode' | 'cli', existing: unknown, generated: ReturnType<typeof clientConfigs>): unknown {
-  if (kind === 'vscode') {
-    if (!Array.isArray(existing)) throw new Error('VS Code provider file must be a JSON array');
-    if (existing.some(v => object(v).name === 'AI Gateway')) throw new Error('AI Gateway already exists; refusing to overwrite');
-    return [...existing, ...generated.vscode];
-  }
-  const v = object(existing);
-  if (!Array.isArray(v.providers) || !Array.isArray(v.models)) throw new Error('CLI provider file must contain providers and models arrays');
-  if (v.providers.some(p => generated.cli.providers.some(g => object(p).name === g.name))) throw new Error('Gateway provider already exists; refusing to overwrite');
-  return { ...v, providers: [...v.providers, ...generated.cli.providers], models: [...v.models, ...generated.cli.models] };
-}
 async function run(): Promise<void> {
-  const generated = clientConfigs(await loadConfig());
+  const config = await loadConfig();
+  const generated = clientConfigs(config);
   const args = process.argv.slice(2);
   if (!args.length) { console.log(JSON.stringify(generated, null, 2)); return; }
   const [kind, path, confirmation] = args;
   if ((kind !== 'vscode' && kind !== 'cli') || !path || (confirmation && confirmation !== '--confirm'))
     throw new Error('Usage: npm run clients -- vscode|cli <existing-file> [--confirm]. Preview first; JSONC edits are not supported.');
-  const before = await readFile(path, 'utf8');
-  const merged = JSON.stringify(mergeClient(kind, JSON.parse(before), generated), null, 2) + '\n';
+  // Same merge, backup and atomic write as the Portal's one-click setup.
+  const { planClient, applyClient } = await import('./client-sync.ts');
+  const target = { kind, label: kind, path: resolve(path) } as const;
+  const plan = await planClient(target, config);
+  if (plan.status !== 'ok') throw new Error(plan.error ?? 'The client file cannot be updated automatically.');
   if (!confirmation) {
-    console.log(`Preview only. Existing entries retained without printing their credentials. New ${kind} entries:\n${JSON.stringify(generated[kind === 'vscode' ? 'vscode' : 'cli'], null, 2)}`);
+    console.log(`Preview only; no credentials are printed. Changes: ${JSON.stringify({ add: plan.changes.add, update: plan.changes.update, remove: plan.changes.remove, omitted: plan.changes.omitted })}`);
     return;
   }
-  if (await readFile(path, 'utf8') !== before) throw new Error('Provider file changed during preview');
-  await copyFile(path, `${path}.ai-gateway.backup-${Date.now()}`);
-  await writeFile(path, merged);
-  console.log('Provider entries merged; backup retained. No credential saved.');
+  const { backup } = await applyClient(target, config, plan.hash);
+  console.log(`Provider entries merged${backup ? `; backup at ${backup}` : ''}. No credential saved.`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await run();

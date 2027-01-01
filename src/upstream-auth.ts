@@ -1,6 +1,7 @@
 import { AzureCliCredential, InteractiveBrowserCredential } from '@azure/identity';
 import type { Config, Model } from './config.ts';
 import { GatewayError } from './providers.ts';
+import { SingleFlight } from './single-flight.ts';
 
 interface Token { token: string; expiresOnTimestamp: number }
 interface TokenSource { getToken(scope: string, options: { abortSignal: AbortSignal }): Promise<Token | null> }
@@ -33,11 +34,14 @@ export function upstreamAuth(config: Config, source?: TokenSource): (model: Mode
     processTimeoutInMs: 30000,
   });
   const cache = new Map<string, Token>();
+  const inflight = new SingleFlight<string, Token | null>();
   return async (model, signal) => {
     try {
       signal.throwIfAborted();
       const saved = cache.get(model.scope);
-      const token = saved && saved.expiresOnTimestamp - Date.now() > 60000 ? saved : await credential.getToken(model.scope, { abortSignal: signal });
+      // One refresh per scope: concurrent requests share it instead of each starting an `az` process.
+      const token = saved && saved.expiresOnTimestamp - Date.now() > 60000 ? saved
+        : await inflight.run(model.scope, () => credential.getToken(model.scope, { abortSignal: AbortSignal.timeout(60_000) }), signal);
       if (!token || token.expiresOnTimestamp <= Date.now()) throw new Error('Missing valid access token');
       cache.set(model.scope, token);
       return `Bearer ${token.token}`;

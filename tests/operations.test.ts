@@ -69,9 +69,12 @@ describe('ledger write spool', () => {
     await settle();
     expect(spool.pending).toBe(1);
     expect(await sql.list('dev-local')).toHaveLength(0);
+    // The replay keeps the original time instead of stamping the replay time.
+    await new Promise(resolve => setTimeout(resolve, 1100));
     expect(await spool.flush(sql)).toEqual({ written: 1, remaining: 0 });
     expect(await spool.flush(sql)).toEqual({ written: 0, remaining: 0 });
-    expect(await sql.list('dev-local')).toHaveLength(1);
+    const [row] = await sql.list('dev-local');
+    expect(Date.now() - new Date(row!.created_at as string | Date).getTime()).toBeGreaterThan(1000);
   });
 });
 

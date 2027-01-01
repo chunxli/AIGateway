@@ -31,6 +31,24 @@ it('migrates repeatedly, records idempotently and scopes response affinity to it
   } finally { await db.close(); }
 });
 
+it('applies only migrations not yet recorded, each in its own transaction', async () => {
+  const db = await openDatabase();
+  try {
+    await migrate(db);
+    // A recorded migration must not run again: dropping a table it created proves it is skipped.
+    await db.exec('DROP TABLE request_captures');
+    await migrate(db);
+    expect((await db.query("SELECT to_regclass('request_captures') AS t")).rows[0]?.t).toBeNull();
+    // An unrecorded one runs again and is recorded.
+    await db.exec('DELETE FROM schema_migrations WHERE version = 5');
+    await migrate(db);
+    expect((await db.query("SELECT to_regclass('request_captures') AS t")).rows[0]?.t).not.toBeNull();
+    // A failing script leaves nothing behind.
+    await expect(db.transaction('CREATE TABLE half_applied (x int); SELECT broken_syntax(;')).rejects.toThrow();
+    expect((await db.query("SELECT to_regclass('half_applied') AS t")).rows[0]?.t).toBeNull();
+  } finally { await db.close(); }
+});
+
 const attempt = async (caller: string, createdAt?: string) => ({ requestId: randomUUID(), attemptId: randomUUID(), caller, model: (await loadConfig()).models[0]!, status: 'success', httpStatus: 200, errorCode: null, upstreamRequestId: null, ttfbMs: 1, firstContentMs: 2, durationMs: 3, completeness: 'complete', usage: { input: 1, output: 1, cachedInput: null, cacheCreation: null, reasoning: null }, purpose: 'inference' as const, createdAt });
 it('persists a local PGlite ledger across restarts and a killed writer, with a single-writer lock', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'aigateway-pglite-'));
