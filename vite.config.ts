@@ -7,7 +7,7 @@ export default defineConfig({
     outDir: '../portal-dist',
     emptyOutDir: true,
     rollupOptions: {
-      output: { entryFileNames: 'app.js', assetFileNames: 'app.[ext]', inlineDynamicImports: true },
+      output: { entryFileNames: 'app.js', assetFileNames: 'app.[ext]', codeSplitting: false },
     },
   },
 });
