@@ -39,12 +39,12 @@ class Buckets {
  */
 export class AppUsagePolicy implements UsagePolicy {
   private readonly buckets = new Buckets();
-  private readonly issuers: TrustedIssuers;
+  private readonly issuers: Pick<TrustedIssuers, 'app'>;
   private readonly db: Database | undefined;
   private readonly now: () => number;
   private readonly onError: (error: unknown) => void;
   private lastSweep = 0;
-  constructor(issuers: TrustedIssuers, options: { db?: Database; now?: () => number; onError?: (error: unknown) => void } = {}) {
+  constructor(issuers: Pick<TrustedIssuers, 'app'>, options: { db?: Database; now?: () => number; onError?: (error: unknown) => void } = {}) {
     this.issuers = issuers;
     this.db = options.db;
     this.now = options.now ?? Date.now;

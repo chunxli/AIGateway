@@ -5,7 +5,8 @@ import { modelSchema, type Config, type Model } from './config.ts';
 import { createGateway, type Authenticator, type GatewayOptions } from './gateway.ts';
 import { GatewayError } from './providers.ts';
 import { SingleFlight } from './single-flight.ts';
-import { TrustedIssuers, issuersSchema } from './auth/issuers.ts';
+import { TrustedIssuers, issuersSchema, type TrustedIssuer } from './auth/issuers.ts';
+import { OnlineSettings, type OnlineConnection, type Section, type SettingsSnapshot } from './online-settings.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
 import { AppUsagePolicy } from './usage-policy.ts';
@@ -29,20 +30,23 @@ export const onlineConfigSchema = z.object({
     inferenceClientId: z.guid(),
     // Identity for the PostgreSQL login; defaults to the inference identity.
     ledgerClientId: z.guid().optional(),
-    // Foundry in other tenants, by workload identity federation: the inference identity is a federated
-    // credential of a multi-tenant app registration, whose service principal in the resource tenant
-    // holds the Foundry role. Models select one with "connection": "<name>". No secrets involved.
+    // Legacy, imported once into the Portal-managed connections: Foundry in other tenants by workload
+    // identity federation ({ name: { tenantId, clientId } }).
     federated: z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), z.object({ tenantId: z.guid(), clientId: z.guid() }).strict()).default({}),
   }).strict(),
   // postgresql://<database-role>@<server>.postgres.database.azure.com:5432/<db>?sslmode=verify-full
   databaseUrl: z.string().regex(/^postgres(ql)?:\/\/[^:@/]+@/, 'databaseUrl must name the database role and carry no password'),
-  issuers: issuersSchema.refine(list => list.length > 0, 'At least one trusted issuer is required'),
+  // Legacy, imported once into the Portal-managed settings; afterwards the database is authoritative.
+  issuers: issuersSchema.default([]),
   portal: z.object({
     enabled: z.boolean().default(true),
     // App role an administrator needs in the Entra token issued to the built-in authentication.
     adminRole: z.string().min(1).default('Gateway.Admin'),
-  }).strict().default({ enabled: true, adminRole: 'Gateway.Admin' }),
-  models: z.array(modelSchema).min(1),
+    // Object IDs of the only accounts that may administer the Gateway (in addition to the role).
+    adminObjectIds: z.array(z.guid()).default([]),
+  }).strict().default({ enabled: true, adminRole: 'Gateway.Admin', adminObjectIds: [] }),
+  // Legacy, imported once into the Portal-managed settings.
+  models: z.array(modelSchema).default([]),
 }).strict();
 export type OnlineConfig = z.infer<typeof onlineConfigSchema>;
 
@@ -59,8 +63,15 @@ export async function loadOnlineConfig(env: NodeJS.ProcessEnv = process.env): Pr
  * must use HTTPS Foundry endpoints; only tests, in code, may point them at a local mock upstream.
  */
 export function gatewayConfig(online: OnlineConfig, options: { allowLocalUpstream?: boolean } = {}): Config {
+  checkModels(online.models, options);
+  // The values were validated by onlineConfigSchema; configSchema's Azure-mode rules are local ones.
+  return { mode: 'azure', port: online.port, timeoutMs: online.timeoutMs, maxDurationMs: online.maxDurationMs, models: online.models };
+}
+
+/** Online model rules: unique IDs, clean endpoints, HTTPS Foundry hosts (tests may allow a local mock). */
+export function checkModels(models: readonly Model[], options: { allowLocalUpstream?: boolean } = {}): void {
   const ids = new Set<string>();
-  for (const m of online.models) {
+  for (const m of models) {
     if (ids.has(m.id)) throw new Error(`Duplicate platform model ID "${m.id}"`);
     ids.add(m.id);
     const u = new URL(m.endpoint);
@@ -69,8 +80,6 @@ export function gatewayConfig(online: OnlineConfig, options: { allowLocalUpstrea
     if (m.provider === 'foundry' && !local && (u.protocol !== 'https:' || !u.hostname.endsWith('.services.ai.azure.com')))
       throw new Error(`Model "${m.id}": Foundry endpoints must use HTTPS on services.ai.azure.com`);
   }
-  // The values were validated by onlineConfigSchema; configSchema's Azure-mode rules are local ones.
-  return { mode: 'azure', port: online.port, timeoutMs: online.timeoutMs, maxDurationMs: online.maxDurationMs, models: online.models };
 }
 
 interface AccessToken { token: string; expiresOnTimestamp: number }
@@ -113,7 +122,7 @@ export function federatedCredential(tenantId: string, clientId: string, managedI
  * client-supplied copy, so this is trusted only because the Portal is enabled together with that
  * authentication. The administrator must hold the configured app role.
  */
-export function builtInAuthAdmin(adminRole: string): Authenticator {
+export function builtInAuthAdmin(adminRole: string, adminObjectIds: readonly string[] = []): Authenticator {
   return {
     async authenticate(headers) {
       const raw = headers['x-ms-client-principal'];
@@ -128,6 +137,9 @@ export function builtInAuthAdmin(adminRole: string): Authenticator {
       if (!value(...roleTypes).includes(adminRole)) throw new GatewayError(403, 'forbidden', `The Portal requires the ${adminRole} app role`);
       const oid = value('http://schemas.microsoft.com/identity/claims/objectidentifier', 'oid')[0];
       if (!oid) throw new GatewayError(401, 'unauthorized', 'Sign-in information has no object ID');
+      // When an allow-list is configured, the role alone is not enough.
+      if (adminObjectIds.length && !adminObjectIds.some(id => id.toLowerCase() === oid.toLowerCase()))
+        throw new GatewayError(403, 'forbidden', 'This account is not a Gateway administrator');
       return `admin:${oid}`;
     },
   };
@@ -154,30 +166,92 @@ export interface OnlineDependencies {
   now?: () => number;
 }
 
-/** Assembles the online Gateway: trusted-issuer callers, managed identity upstream, no local state. */
-export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependencies) {
-  const config = gatewayConfig(online, { allowLocalUpstream: deps.allowLocalUpstream === true });
+/**
+ * Trusted issuers that can be replaced while running (the Portal edits them). Callers and the usage
+ * policy always see one consistent set; JWKS stay cached across replacements.
+ */
+export class IssuerDirectory implements Authenticator {
+  private current: TrustedIssuers;
+  private readonly jwks: JwksCache;
+  constructor(apps: readonly TrustedIssuer[], jwks = new JwksCache()) { this.jwks = jwks; this.current = new TrustedIssuers(apps, { jwks }); }
+  replace(apps: readonly TrustedIssuer[]): void { this.current = new TrustedIssuers(apps, { jwks: this.jwks }); }
+  app(appId: string) { return this.current.app(appId); }
+  apps() { return this.current.apps(); }
+  authenticate(headers: Record<string, unknown>) { return this.current.authenticate(headers); }
+}
+
+/** Legacy deployment settings, imported once when the database has no settings yet. */
+function legacySeed(online: OnlineConfig): Partial<Record<Section, unknown>> {
+  return {
+    connections: Object.entries(online.identity.federated).map(([id, f]) => ({ id, label: id, kind: 'federated', tenantId: f.tenantId, clientId: f.clientId })),
+    models: online.models,
+    apps: online.issuers,
+  };
+}
+
+/** Assembles the online Gateway: trusted-issuer callers, managed identity upstream, settings in the database. */
+export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDependencies) {
+  const allowLocalUpstream = deps.allowLocalUpstream === true;
+  const adapterIds = new Set(['foundry', ...(deps.adapters ?? []).map(a => a.id)]);
+  const validate = (candidate: SettingsSnapshot) => {
+    checkModels(candidate.models, { allowLocalUpstream });
+    const connections = new Set(candidate.connections.map(c => c.id));
+    for (const m of candidate.models) {
+      if (!adapterIds.has(m.provider)) throw new GatewayError(400, 'invalid_settings', `Model "${m.id}" uses provider "${m.provider}", which has no adapter`);
+      if (m.connection && m.connection !== 'default' && !connections.has(m.connection))
+        throw new GatewayError(409, 'connection_in_use', `Model "${m.id}" uses connection "${m.connection}", which does not exist; remove or move the model first`);
+    }
+    const models = new Set(candidate.models.map(m => m.id));
+    for (const app of candidate.apps)
+      for (const id of app.allowedModels ?? [])
+        if (!models.has(id)) throw new GatewayError(400, 'invalid_settings', `App "${app.appId}" allows model "${id}", which is not configured`);
+  };
+  const settings = await OnlineSettings.load(deps.db, legacySeed(online), validate);
+  const initial = settings.snapshot();
+  // Settings seeded from an older deployment configuration get the same checks as Portal edits.
+  validate(initial);
+  const config: Config = { mode: 'azure', port: online.port, timeoutMs: online.timeoutMs, maxDurationMs: online.maxDurationMs, models: initial.models };
   const credential = deps.credential ?? new ManagedIdentityCredential({ clientId: online.identity.inferenceClientId });
   const tokens = managedIdentityTokens(credential);
-  // One cached token source per federated upstream; models choose it with "connection".
   const makeFederated = deps.federatedCredential ?? federatedCredential;
-  const federated = new Map(Object.entries(online.identity.federated).map(([name, f]) =>
-    [name, managedIdentityTokens(makeFederated(f.tenantId, f.clientId, scope => tokens(scope)), `The federated credential "${name}"`)]));
-  for (const m of config.models)
-    if (m.connection && m.connection !== 'default' && !federated.has(m.connection))
-      throw new Error(`Model "${m.id}" uses connection "${m.connection}", which is not in identity.federated`);
-  const issuers = new TrustedIssuers(online.issuers, deps.jwks ? { jwks: deps.jwks } : {});
+  // Token sources per connection; an unchanged connection keeps its source (and cached tokens).
+  let sources = new Map<string, { key: string; tokens: (scope: string, signal?: AbortSignal) => Promise<string> }>();
+  const applyConnections = (connections: readonly OnlineConnection[]) => {
+    const next = new Map<string, { key: string; tokens: (scope: string, signal?: AbortSignal) => Promise<string> }>();
+    for (const c of connections) {
+      const key = JSON.stringify([c.kind, c.tenantId, c.clientId ?? null]);
+      const kept = sources.get(c.id);
+      next.set(c.id, kept && kept.key === key ? kept : {
+        key,
+        tokens: c.kind === 'managed-identity' ? tokens
+          : managedIdentityTokens(makeFederated(c.tenantId, c.clientId!, scope => tokens(scope)), `The federated credential "${c.id}"`),
+      });
+    }
+    sources = next;
+  };
+  applyConnections(initial.connections);
+  const issuers = new IssuerDirectory(initial.apps, deps.jwks);
+  settings.onChange(snapshot => {
+    applyConnections(snapshot.connections);
+    issuers.replace(snapshot.apps);
+    // In place: the request pipeline looks models up by ID on every request.
+    config.models.splice(0, config.models.length, ...snapshot.models);
+  });
+  /** Bearer token for a connection (or the inference identity when none), for any scope. */
+  const connectionToken = async (connectionId: string | undefined, scope: string, signal?: AbortSignal) => {
+    if (!connectionId || connectionId === 'default') return tokens(scope, signal);
+    const source = sources.get(connectionId);
+    if (!source) throw new GatewayError(502, 'unknown_connection', `Connection "${connectionId}" is not configured`);
+    return source.tokens(scope, signal);
+  };
   const policy = new AppUsagePolicy(issuers, { db: deps.db, ...(deps.now ? { now: deps.now } : {}), onError: () => console.error(JSON.stringify({ code: 'usage_counter_write_failed' })) });
   // Request bodies of end users are not stored online.
   const capture = new CaptureStore();
   capture.settings = { ...capture.settings, enabled: false };
   const app = createGateway({
     config, ledger: deps.ledger, authenticator: issuers,
-    authorization: async (model: Model, signal: AbortSignal) => {
-      const source = model.connection && model.connection !== 'default' ? federated.get(model.connection)! : tokens;
-      return `Bearer ${await source(model.scope, signal)}`;
-    },
-    network: { kind: 'online', publicOrigin: online.publicOrigin, ...(online.portal.enabled ? { portalAuthenticator: builtInAuthAdmin(online.portal.adminRole) } : {}) },
+    authorization: async (model: Model, signal: AbortSignal) => `Bearer ${await connectionToken(model.connection, model.scope, signal)}`,
+    network: { kind: 'online', publicOrigin: online.publicOrigin, ...(online.portal.enabled ? { portalAuthenticator: builtInAuthAdmin(online.portal.adminRole, online.portal.adminObjectIds) } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),
     capture, databaseKind: 'postgresql', policy,
@@ -195,5 +269,5 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
     ...(deps.adapters ? { adapters: deps.adapters } : {}),
     ...deps.extra,
   });
-  return { app, config, issuers, policy };
+  return { app, config, issuers, policy, settings, connectionToken };
 }

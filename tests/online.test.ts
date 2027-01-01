@@ -43,11 +43,11 @@ async function setup(over: Partial<OnlineConfig> = {}, clock?: () => number) {
   const scopes: string[] = [];
   const credential = { async getToken(scope: string) { scopes.push(scope); return { token: 'mi-token', expiresOnTimestamp: Date.now() + 3600_000 }; } };
   const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
-  const { app, policy } = createOnlineGateway(online, { db, ledger, credential, jwks, allowLocalUpstream: true, ...(clock ? { now: clock } : {}) });
+  const { app, policy, settings } = await createOnlineGateway(online, { db, ledger, credential, jwks, allowLocalUpstream: true, ...(clock ? { now: clock } : {}) });
   closers.push(() => app.close());
   const call = (method: 'GET' | 'POST', url: string, headers: Record<string, string> = {}, payload?: unknown) =>
     app.inject({ method, url, headers: { host: 'aigw.example.com', ...headers }, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
-  return { app, ledger, db, upstream, scopes, call, policy };
+  return { app, ledger, db, upstream, scopes, call, policy, settings, online, credential, jwks };
 }
 
 describe('online Gateway', () => {
@@ -107,7 +107,7 @@ describe('online Gateway', () => {
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
-      const { call } = await setup({ portal: { enabled: false, adminRole: 'Gateway.Admin' } });
+      const { call } = await setup({ portal: { enabled: false, adminRole: 'Gateway.Admin', adminObjectIds: [] } });
       expect((await call('GET', '/portal/api/status', { 'x-ms-client-principal': principal(['Gateway.Admin']), 'x-ms-client-principal-idp': 'aad' })).statusCode).toBe(404);
       expect((await call('GET', '/healthz')).statusCode).toBe(200);
     } finally { process.env.NODE_ENV = previous; }
@@ -263,7 +263,7 @@ describe('online Gateway', () => {
         return { async getToken(scope: string) { entry.assertions.push(await assertion('api://AzureADTokenExchange/.default')); return { token: `fed:${scope}`, expiresOnTimestamp: Date.now() + 3600_000 }; } };
       };
       const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
-      const { app } = createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential, jwks, federatedCredential, allowLocalUpstream: true });
+      const { app } = await createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential, jwks, federatedCredential, allowLocalUpstream: true });
       closers.push(() => app.close());
       const call = (payload: unknown, path: string) => app.inject({ method: 'POST', url: path, headers: { host: 'aigw.example.com', authorization: `Bearer ${appToken()}` }, payload: payload as Record<string, unknown> });
       expect((await call({ model: 'corp-claude', messages: [{ role: 'user', content: 'x' }] }, '/v1/messages')).statusCode).toBe(200);
@@ -283,7 +283,8 @@ describe('online Gateway', () => {
       });
       const db = await openDatabase();
       closers.push(() => db.close().catch(() => {}));
-      expect(() => createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential: { async getToken() { return null; } } })).toThrow('not in identity.federated');
+      await migrate(db);
+      await expect(createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential: { async getToken() { return null; } } })).rejects.toThrow('does not exist');
     });
 
     it('exchanges the managed identity assertion at the resource tenant with the real ClientAssertionCredential', async () => {
@@ -320,6 +321,39 @@ describe('online Gateway', () => {
       expect(exchange?.body.get('client_assertion')).toBe('mi-assertion');
       expect(exchange?.body.get('client_assertion_type')).toBe('urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
       expect(exchange?.body.get('scope')).toContain('https://ai.azure.com/.default');
+    });
+  });
+
+  describe('settings edited while running', () => {
+    it('serves a newly added model and drops a removed app immediately', async () => {
+      const { call, settings } = await setup();
+      const auth = { authorization: `Bearer ${appToken()}` };
+      const snap = settings.snapshot();
+      await settings.update('models', [...snap.models, { ...snap.models[1]!, id: 'gpt-extra' }], snap.versions.models, 'admin:a', 'add gpt-extra');
+      expect((await call('POST', '/v1/responses', auth, { model: 'gpt-extra', input: 'x' })).statusCode).toBe(200);
+      expect((await call('GET', '/v1/models', auth)).json().data.map((m: { id: string }) => m.id)).toContain('gpt-extra');
+      await settings.update('apps', [], settings.snapshot().versions.apps, 'admin:a', 'remove chat-app');
+      expect((await call('POST', '/v1/responses', auth, { model: 'gpt-extra', input: 'x' })).statusCode).toBe(401);
+    });
+
+    it('lets a second replica serve the change after its next poll', async () => {
+      const first = await setup();
+      const second = await createOnlineGateway(first.online, { db: first.db, ledger: new SqlLedger(first.db), credential: first.credential, jwks: first.jwks, allowLocalUpstream: true });
+      closers.push(() => second.app.close());
+      const snap = first.settings.snapshot();
+      await first.settings.update('models', [...snap.models, { ...snap.models[1]!, id: 'gpt-late' }], snap.versions.models, 'admin:a', 'add');
+      const ask = () => second.app.inject({ method: 'POST', url: '/v1/responses', headers: { host: 'aigw.example.com', authorization: `Bearer ${appToken()}` }, payload: { model: 'gpt-late', input: 'x' } });
+      expect((await ask()).statusCode).toBe(400);
+      expect(await second.settings.poll()).toBe(true);
+      expect((await ask()).statusCode).toBe(200);
+    });
+
+    it('refuses settings that would break references', async () => {
+      const { settings } = await setup();
+      const snap = settings.snapshot();
+      await expect(settings.update('models', [{ ...snap.models[0]!, connection: 'nowhere' }], snap.versions.models, 'admin:a', 'x')).rejects.toMatchObject({ status: 409, code: 'connection_in_use' });
+      await expect(settings.update('apps', [{ ...snap.apps[0]!, allowedModels: ['ghost'] }], snap.versions.apps, 'admin:a', 'x')).rejects.toMatchObject({ status: 400 });
+      await expect(settings.update('models', [{ ...snap.models[0]!, endpoint: 'https://evil.example/v1/messages' }], snap.versions.models, 'admin:a', 'x')).rejects.toMatchObject({ status: 400 });
     });
   });
 });

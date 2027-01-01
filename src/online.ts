@@ -10,11 +10,13 @@ import { createOnlineGateway, loadOnlineConfig, managedIdentityTokens } from './
 const POSTGRES_SCOPE = 'https://ossrdbms-aad.database.windows.net/.default';
 
 let db: Database | undefined;
-let app: ReturnType<typeof createOnlineGateway>['app'] | undefined;
+let app: Awaited<ReturnType<typeof createOnlineGateway>>['app'] | undefined;
+let settings: Awaited<ReturnType<typeof createOnlineGateway>>['settings'] | undefined;
 const timers: NodeJS.Timeout[] = [];
 let stopping: Promise<void> | undefined;
 const stop = () => stopping ??= (async () => {
   timers.forEach(clearInterval);
+  settings?.stop();
   try { await app?.close(); } finally { await db?.close(); }
 })();
 
@@ -38,8 +40,11 @@ try {
   const replay = async () => { if (spool.pending) await spool.flush(ledger); };
   timers.push(setInterval(() => { void replay().catch(() => {}); }, 60_000));
   timers.forEach(t => t.unref());
-  const built = createOnlineGateway(online, { db, ledger, spool, prices: await loadPrices(), logger: true });
+  const built = await createOnlineGateway(online, { db, ledger, spool, prices: await loadPrices(), logger: true });
   app = built.app;
+  // Portal edits reach every replica within one poll.
+  settings = built.settings;
+  settings.start(15_000, () => console.error(JSON.stringify({ code: 'settings_poll_failed' })));
   process.once('SIGTERM', () => { void stop().catch(() => { process.exitCode = 1; }); });
   process.once('SIGINT', () => { void stop().catch(() => { process.exitCode = 1; }); });
   stage = 'listen';
