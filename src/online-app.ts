@@ -1,4 +1,4 @@
-import { ManagedIdentityCredential } from '@azure/identity';
+import { ClientAssertionCredential, ManagedIdentityCredential, type ClientAssertionCredentialOptions } from '@azure/identity';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { modelSchema, type Config, type Model } from './config.ts';
@@ -29,6 +29,10 @@ export const onlineConfigSchema = z.object({
     inferenceClientId: z.guid(),
     // Identity for the PostgreSQL login; defaults to the inference identity.
     ledgerClientId: z.guid().optional(),
+    // Foundry in other tenants, by workload identity federation: the inference identity is a federated
+    // credential of a multi-tenant app registration, whose service principal in the resource tenant
+    // holds the Foundry role. Models select one with "connection": "<name>". No secrets involved.
+    federated: z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), z.object({ tenantId: z.guid(), clientId: z.guid() }).strict()).default({}),
   }).strict(),
   // postgresql://<database-role>@<server>.postgres.database.azure.com:5432/<db>?sslmode=require
   databaseUrl: z.string().regex(/^postgres(ql)?:\/\/[^:@/]+@/, 'databaseUrl must name the database role and carry no password'),
@@ -72,8 +76,8 @@ export function gatewayConfig(online: OnlineConfig, options: { allowLocalUpstrea
 interface AccessToken { token: string; expiresOnTimestamp: number }
 export interface TokenCredential { getToken(scope: string, options?: { abortSignal?: AbortSignal }): Promise<AccessToken | null> }
 
-/** Managed identity tokens per scope, cached until shortly before expiry, one refresh at a time. */
-export function managedIdentityTokens(credential: TokenCredential): (scope: string, signal?: AbortSignal) => Promise<string> {
+/** Tokens per scope from a credential, cached until shortly before expiry, one refresh at a time. */
+export function managedIdentityTokens(credential: TokenCredential, source = 'The Gateway managed identity'): (scope: string, signal?: AbortSignal) => Promise<string> {
   const cache = new Map<string, AccessToken>();
   const flight = new SingleFlight<string, AccessToken | null>();
   return async (scope, signal) => {
@@ -83,12 +87,24 @@ export function managedIdentityTokens(credential: TokenCredential): (scope: stri
     try { token = await flight.run(scope, () => credential.getToken(scope, { abortSignal: AbortSignal.timeout(30_000) }), signal); }
     catch (e) {
       if (signal?.aborted) throw e;
-      throw new GatewayError(502, 'upstream_identity_unavailable', 'The Gateway managed identity could not get a token');
+      throw new GatewayError(502, 'upstream_identity_unavailable', `${source} could not get a token`);
     }
-    if (!token?.token) throw new GatewayError(502, 'upstream_identity_unavailable', 'The Gateway managed identity returned no token');
+    if (!token?.token) throw new GatewayError(502, 'upstream_identity_unavailable', `${source} returned no token`);
     cache.set(scope, token);
     return token.token;
   };
+}
+
+/** Audience of managed identity tokens used as federated client assertions. */
+export const TOKEN_EXCHANGE_SCOPE = 'api://AzureADTokenExchange/.default';
+
+/**
+ * Cross-tenant upstream by workload identity federation: the managed identity's token for the token
+ * exchange audience is the client assertion of the app registration, and the resource tenant issues
+ * the Foundry token to that app's service principal.
+ */
+export function federatedCredential(tenantId: string, clientId: string, managedIdentity: (scope: string) => Promise<string>, options?: ClientAssertionCredentialOptions): TokenCredential {
+  return new ClientAssertionCredential(tenantId, clientId, () => managedIdentity(TOKEN_EXCHANGE_SCOPE), options);
 }
 
 /**
@@ -122,6 +138,8 @@ export interface OnlineDependencies {
   ledger: Ledger;
   /** Defaults to the inference user-assigned managed identity. */
   credential?: TokenCredential;
+  /** Test hook: builds the credential for a federated (cross-tenant) upstream. */
+  federatedCredential?: typeof federatedCredential;
   jwks?: JwksCache;
   prices?: Price[];
   spool?: LedgerSpool;
@@ -141,6 +159,13 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
   const config = gatewayConfig(online, { allowLocalUpstream: deps.allowLocalUpstream === true });
   const credential = deps.credential ?? new ManagedIdentityCredential({ clientId: online.identity.inferenceClientId });
   const tokens = managedIdentityTokens(credential);
+  // One cached token source per federated upstream; models choose it with "connection".
+  const makeFederated = deps.federatedCredential ?? federatedCredential;
+  const federated = new Map(Object.entries(online.identity.federated).map(([name, f]) =>
+    [name, managedIdentityTokens(makeFederated(f.tenantId, f.clientId, scope => tokens(scope)), `The federated credential "${name}"`)]));
+  for (const m of config.models)
+    if (m.connection && m.connection !== 'default' && !federated.has(m.connection))
+      throw new Error(`Model "${m.id}" uses connection "${m.connection}", which is not in identity.federated`);
   const issuers = new TrustedIssuers(online.issuers, deps.jwks ? { jwks: deps.jwks } : {});
   const policy = new AppUsagePolicy(issuers, { db: deps.db, ...(deps.now ? { now: deps.now } : {}), onError: () => console.error(JSON.stringify({ code: 'usage_counter_write_failed' })) });
   // Request bodies of end users are not stored online.
@@ -148,7 +173,10 @@ export function createOnlineGateway(online: OnlineConfig, deps: OnlineDependenci
   capture.settings = { ...capture.settings, enabled: false };
   const app = createGateway({
     config, ledger: deps.ledger, authenticator: issuers,
-    authorization: async (model: Model, signal: AbortSignal) => `Bearer ${await tokens(model.scope, signal)}`,
+    authorization: async (model: Model, signal: AbortSignal) => {
+      const source = model.connection && model.connection !== 'default' ? federated.get(model.connection)! : tokens;
+      return `Bearer ${await source(model.scope, signal)}`;
+    },
     network: { kind: 'online', publicOrigin: online.publicOrigin, ...(online.portal.enabled ? { portalAuthenticator: builtInAuthAdmin(online.portal.adminRole) } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),

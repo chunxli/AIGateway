@@ -29,6 +29,9 @@ param portalClientSecret string
 @description('Foundry accounts the Gateway may call: [{ name, resourceGroup }]. The inference identity gets the role below on each.')
 param foundryAccounts array
 
+@description('Foundry in other tenants via workload identity federation: [{ name, tenantId, clientId }]. clientId is the multi-tenant app registration that trusts the inference identity; models use it with "connection": "<name>". Role assignments in those tenants are made there (see docs).')
+param federatedUpstreams array = []
+
 @description('Role granted on each Foundry account. Default: Cognitive Services User. Verify against your Foundry setup (see docs).')
 param foundryRoleDefinitionId string = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 
@@ -184,7 +187,11 @@ var publicOrigin = 'https://${appName}.${containerEnv.properties.defaultDomain}'
 var gatewayConfig = union(gatewaySettings, {
   publicOrigin: publicOrigin
   port: 8080
-  identity: { inferenceClientId: inferenceIdentity.properties.clientId, ledgerClientId: runtimeIdentity.properties.clientId }
+  identity: {
+    inferenceClientId: inferenceIdentity.properties.clientId
+    ledgerClientId: runtimeIdentity.properties.clientId
+    federated: toObject(federatedUpstreams, f => f.name, f => { tenantId: f.tenantId, clientId: f.clientId })
+  }
   databaseUrl: 'postgresql://${runtimeIdentity.name}@${pgHost}:5432/${databaseName}?sslmode=require'
 })
 
@@ -253,6 +260,9 @@ resource auth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = if (deployA
 output gatewayUrl string = publicOrigin
 output registryLoginServer string = acrLoginServer
 output inferenceIdentityClientId string = inferenceIdentity.properties.clientId
+// For the federated credential on a cross-tenant app registration: issuer tenant and subject.
+output inferenceIdentityPrincipalId string = inferenceIdentity.properties.principalId
+output identityTenantId string = tenant().tenantId
 output runtimeIdentityClientId string = runtimeIdentity.properties.clientId
 output postgresHost string = pgHost
 output postgresRole string = runtimeIdentity.name

@@ -22,6 +22,9 @@
         }
       ]
     },
+    "federatedUpstreams": {
+      "value": []
+    },
     "postgresServerName": {
       "value": ""
     },

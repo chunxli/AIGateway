@@ -231,4 +231,95 @@ describe('online Gateway', () => {
     const { gatewayConfig } = await import('../src/online-app.ts');
     expect(gatewayConfig(config).models.map(m => m.provider)).toEqual(['foundry', 'foundry']);
   });
+
+  describe('cross-tenant Foundry (workload identity federation)', () => {
+    const FOUNDRY_TENANT = '22222222-0000-0000-0000-000000000000';
+    const APP = '33333333-0000-0000-0000-000000000000';
+
+    it('routes "connection" models through the federated credential, asserting with the managed identity', async () => {
+      const upstream: Record<string, unknown>[] = [];
+      const mock = await startMock({ onRequest: (_p, _b, headers) => upstream.push(headers) });
+      closers.push(() => mock.close());
+      const local = await loadConfig();
+      const online = onlineConfigSchema.parse({
+        publicOrigin: ORIGIN,
+        identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001', federated: { corp: { tenantId: FOUNDRY_TENANT, clientId: APP } } },
+        databaseUrl: 'postgresql://aigw-ledger@db.example:5432/aigw?sslmode=require',
+        issuers: [{ kind: 'app', appId: 'chat-app', issuer: 'https://auth.chat.example', jwksUri: 'https://auth.chat.example/jwks', audience: 'aigw' }],
+        models: [
+          { ...local.models[0]!, id: 'corp-claude', connection: 'corp', endpoint: `${mock.baseUrl}/v1/messages` },
+          { ...local.models[1]!, id: 'home-gpt', endpoint: `${mock.baseUrl}/v1/responses` },
+        ],
+      });
+      const db = await openDatabase();
+      closers.push(() => db.close().catch(() => {}));
+      await migrate(db);
+      const miScopes: string[] = [];
+      const credential = { async getToken(scope: string) { miScopes.push(scope); return { token: `mi:${scope}`, expiresOnTimestamp: Date.now() + 3600_000 }; } };
+      const built: { tenantId: string; clientId: string; assertions: string[] }[] = [];
+      const federatedCredential = (tenantId: string, clientId: string, assertion: (scope: string) => Promise<string>) => {
+        const entry = { tenantId, clientId, assertions: [] as string[] };
+        built.push(entry);
+        return { async getToken(scope: string) { entry.assertions.push(await assertion('api://AzureADTokenExchange/.default')); return { token: `fed:${scope}`, expiresOnTimestamp: Date.now() + 3600_000 }; } };
+      };
+      const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
+      const { app } = createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential, jwks, federatedCredential, allowLocalUpstream: true });
+      closers.push(() => app.close());
+      const call = (payload: unknown, path: string) => app.inject({ method: 'POST', url: path, headers: { host: 'aigw.example.com', authorization: `Bearer ${appToken()}` }, payload: payload as Record<string, unknown> });
+      expect((await call({ model: 'corp-claude', messages: [{ role: 'user', content: 'x' }] }, '/v1/messages')).statusCode).toBe(200);
+      expect((await call({ model: 'home-gpt', input: 'x' }, '/v1/responses')).statusCode).toBe(200);
+      expect(upstream.map(h => h.authorization)).toEqual(['Bearer fed:https://ai.azure.com/.default', 'Bearer mi:https://ai.azure.com/.default']);
+      expect(built).toEqual([{ tenantId: FOUNDRY_TENANT, clientId: APP, assertions: ['mi:api://AzureADTokenExchange/.default'] }]);
+      expect(miScopes.sort()).toEqual(['api://AzureADTokenExchange/.default', 'https://ai.azure.com/.default']);
+    });
+
+    it('refuses a model whose connection has no federated upstream', async () => {
+      const local = await loadConfig();
+      const online = onlineConfigSchema.parse({
+        publicOrigin: ORIGIN, identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' },
+        databaseUrl: 'postgresql://r@h/db',
+        issuers: [{ kind: 'app', appId: 'a', issuer: 'https://x', jwksUri: 'https://x/j', audience: 'aigw' }],
+        models: [{ ...local.models[0]!, connection: 'corp', endpoint: 'https://x.services.ai.azure.com/anthropic/v1/messages' }],
+      });
+      const db = await openDatabase();
+      closers.push(() => db.close().catch(() => {}));
+      expect(() => createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential: { async getToken() { return null; } } })).toThrow('not in identity.federated');
+    });
+
+    it('exchanges the managed identity assertion at the resource tenant with the real ClientAssertionCredential', async () => {
+      const { federatedCredential, TOKEN_EXCHANGE_SCOPE } = await import('../src/online-app.ts');
+      const requests: { url: string; body: URLSearchParams }[] = [];
+      const meta = { token_endpoint: `https://login.microsoftonline.com/${FOUNDRY_TENANT}/oauth2/v2.0/token`, issuer: `https://login.microsoftonline.com/${FOUNDRY_TENANT}/v2.0`, authorization_endpoint: `https://login.microsoftonline.com/${FOUNDRY_TENANT}/oauth2/v2.0/authorize`, jwks_uri: `https://login.microsoftonline.com/${FOUNDRY_TENANT}/discovery/v2.0/keys` };
+      // Entra answered in-process through the credential's own HTTP client: nothing leaves the test.
+      const headers = (h: Record<string, string>) => {
+        const m = new Map(Object.entries(h));
+        return { get: (n: string) => m.get(n.toLowerCase()), has: (n: string) => m.has(n.toLowerCase()), set: (n: string, v: string | number | boolean) => { m.set(n.toLowerCase(), String(v)); }, delete: (n: string) => { m.delete(n.toLowerCase()); }, toJSON: () => Object.fromEntries(m), [Symbol.iterator]: () => m.entries() };
+      };
+      const httpClient = {
+        async sendRequest(request: { url: string; method: string; body?: unknown }) {
+          const json = (v: unknown) => ({ request, status: 200, headers: headers({ 'content-type': 'application/json' }), bodyAsText: JSON.stringify(v) });
+          if (request.url.includes('openid-configuration')) return json(meta);
+          if (request.url.includes('discovery/instance')) return json({ tenant_discovery_endpoint: `https://login.microsoftonline.com/${FOUNDRY_TENANT}/v2.0/.well-known/openid-configuration`, metadata: [{ preferred_network: 'login.microsoftonline.com', preferred_cache: 'login.windows.net', aliases: ['login.microsoftonline.com', 'login.windows.net'] }] });
+          if (request.url.includes('/oauth2/v2.0/token')) {
+            requests.push({ url: request.url, body: new URLSearchParams(String(request.body)) });
+            return json({ token_type: 'Bearer', access_token: 'foundry-token', expires_in: 3600, ext_expires_in: 3600 });
+          }
+          throw new Error(`Unexpected request in test: ${request.method} ${request.url}`);
+        },
+      };
+      const scopes: string[] = [];
+      const credential = federatedCredential(FOUNDRY_TENANT, APP, async scope => { scopes.push(scope); return 'mi-assertion'; }, { httpClient } as never);
+      const token = await credential.getToken('https://ai.azure.com/.default');
+      expect(token?.token).toBe('foundry-token');
+      // The assertion may be fetched more than once; always for the token exchange audience.
+      expect(scopes.length).toBeGreaterThan(0);
+      expect(new Set(scopes)).toEqual(new Set([TOKEN_EXCHANGE_SCOPE]));
+      const exchange = requests.find(r => r.body.get('client_assertion'));
+      expect(exchange?.url).toContain(FOUNDRY_TENANT);
+      expect(exchange?.body.get('client_id')).toBe(APP);
+      expect(exchange?.body.get('client_assertion')).toBe('mi-assertion');
+      expect(exchange?.body.get('client_assertion_type')).toBe('urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
+      expect(exchange?.body.get('scope')).toContain('https://ai.azure.com/.default');
+    });
+  });
 });

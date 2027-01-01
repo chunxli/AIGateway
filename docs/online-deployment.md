@@ -88,6 +88,67 @@ psql -d postgres -c 'REVOKE CONNECT ON DATABASE aigw FROM PUBLIC;'
 The role name must equal the managed identity's name (template output `postgresRole`). As owner of
 `aigw` the identity can run the Gateway's migrations there and has no rights on other databases.
 
+## Foundry in another tenant (workload identity federation)
+
+A managed identity gets tokens only from its own tenant. For Foundry accounts in another tenant, the
+Gateway uses **workload identity federation**, still without any secret:
+
+```
+inference UAMI ──token for api://AzureADTokenExchange──▶ client assertion of a multi-tenant app
+        (Gateway tenant)                                          │
+                                   resource tenant issues the Foundry token to that app's service
+                                   principal, which holds the Foundry role there
+```
+
+Do this after phase 1 (the outputs `inferenceIdentityPrincipalId` and `identityTenantId` are needed)
+and before phase 2.
+
+**In the Gateway's tenant** (where the managed identity lives): a multi-tenant app registration that
+trusts the inference identity.
+
+```powershell
+$upstream = az ad app create --display-name "AI Gateway Upstream" --sign-in-audience AzureADMultipleOrgs | ConvertFrom-Json
+@{
+  name      = 'aigw-inference'
+  issuer    = 'https://login.microsoftonline.com/<identityTenantId>/v2.0'
+  subject   = '<inferenceIdentityPrincipalId>'
+  audiences = @('api://AzureADTokenExchange')
+} | ConvertTo-Json | Set-Content -Encoding utf8 fic.json
+az ad app federated-credential create --id $upstream.appId --parameters fic.json
+$upstream.appId   # clientId for federatedUpstreams
+```
+
+The app needs no client secret, certificate or API permissions.
+
+**In the Foundry tenant**: the app's service principal and its role on each Foundry account.
+
+```powershell
+az login --tenant <foundry tenant ID>
+az ad sp create --id <upstream appId>
+az role assignment create --assignee <upstream appId> --role "Cognitive Services User" --scope <Foundry account resource ID>
+```
+
+Creating the service principal may need an administrator of that tenant if users cannot consent to
+external applications there.
+
+**Parameters**: add the upstream and point its models at it.
+
+```json
+"federatedUpstreams": { "value": [ { "name": "corp", "tenantId": "<foundry tenant ID>", "clientId": "<upstream appId>" } ] }
+```
+
+and in `gatewaySettings.models`, `"connection": "corp"` on each model served by that tenant. Models
+without `connection` keep using the managed identity directly (Foundry in the Gateway's own tenant,
+listed in `foundryAccounts`). A model naming an unknown connection stops the Gateway at startup.
+
+Troubleshooting (in the Gateway logs the error code is `upstream_identity_unavailable`):
+
+| Symptom | Likely cause |
+| --- | --- |
+| AADSTS70021 / 700213, no matching federated identity | `issuer` or `subject` in the federated credential do not match the inference identity |
+| AADSTS700016, application not found in the directory | The service principal was not created in the Foundry tenant |
+| Foundry answers 401 or 403 | The role is missing on the account, or a different role is required (try Azure AI User) |
+
 ## 2. Phase 1: infrastructure
 
 Copy `infra/main.parameters.example.json` to `infra/main.parameters.private.json` (git-ignored), set `namePrefix`,
@@ -120,7 +181,7 @@ To update, push a new tag and deploy again with the new `containerImage`.
 These could not be checked without Azure; confirm them once:
 
 - [ ] `GET <gatewayUrl>/healthz` answers `{"status":"ok"}` and `/readyz` `{"status":"ready"}`.
-- [ ] A Foundry call with an app token succeeds. If the upstream answers 401/403, the inference
+- [ ] A Foundry call with an app token succeeds, for a same-tenant model and for each federated upstream. If the upstream answers 401/403, the inference
       identity's role is wrong for your Foundry setup: try **Azure AI User**
       (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) in `foundryRoleDefinitionId`, or assign it on the
       Foundry project.
