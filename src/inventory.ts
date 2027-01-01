@@ -7,7 +7,18 @@ import { object } from './observation.ts';
 import { GatewayError } from './providers.ts';
 import { mapLimit } from './map-limit.ts';
 import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
-import { MANAGEMENT_SCOPE, type AzureConnections } from './connections.ts';
+import { MANAGEMENT_SCOPE } from './connections.ts';
+
+/** What inventory needs from connections: the local AzureConnections and the online adapter provide it. */
+export interface InventoryConnections {
+  all(): { id: string; label: string; subscriptionId: string }[];
+  get(id: string): unknown;
+  token(id: string, scope: string): Promise<string>;
+  list(): unknown[];
+  warning: string | null;
+  persistLogins: boolean;
+  persistenceAvailable(): boolean;
+}
 
 const ARM = 'https://management.azure.com';
 const API = '2024-10-01';
@@ -50,7 +61,7 @@ function armError(status: number): string {
  */
 export class InventoryService {
   private readonly config: Config;
-  private readonly connections: AzureConnections;
+  private readonly connections: InventoryConnections;
   private readonly serial = new SerialQueue();
   private readonly db: Database | undefined;
   private readonly settingsPath: string;
@@ -61,7 +72,7 @@ export class InventoryService {
   private latest: InventorySnapshot | null = null;
   private running: { scope: string; task: Promise<InventorySnapshot> } | null = null;
   static readonly keepSnapshots = 20;
-  constructor(o: { config: Config; connections: AzureConnections; db?: Database; settingsPath: string; auditPath: string; fetcher?: typeof fetch }) {
+  constructor(o: { config: Config; connections: InventoryConnections; db?: Database; settingsPath: string; auditPath: string; fetcher?: typeof fetch }) {
     this.config = o.config; this.connections = o.connections; this.db = o.db; this.settingsPath = o.settingsPath; this.auditPath = o.auditPath; this.fetcher = o.fetcher ?? fetch;
   }
   static async load(o: ConstructorParameters<typeof InventoryService>[0]): Promise<InventoryService> {

@@ -9,6 +9,11 @@ import { TrustedIssuers, issuersSchema, type TrustedIssuer } from './auth/issuer
 import { OnlineSettings, SECTIONS, type OnlineConnection, type Section, type SettingsSnapshot } from './online-settings.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
+import { InventoryService, type InventoryConnections } from './inventory.ts';
+import { deploymentModelInput, deriveModel } from './model-registry.ts';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AppUsagePolicy } from './usage-policy.ts';
 import type { ProviderAdapter } from './adapters/index.ts';
 import { CompatibilitySettings } from './compatibility-settings.ts';
@@ -164,6 +169,8 @@ export interface OnlineDependencies {
   allowLocalUpstream?: boolean;
   /** Test hook: clock for rate limits and daily budgets. */
   now?: () => number;
+  /** Test hook: Azure Resource Manager requests for the Foundry inventory. */
+  armFetch?: typeof fetch;
 }
 
 /**
@@ -244,6 +251,22 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     if (!source) throw new GatewayError(502, 'unknown_connection', `Connection "${connectionId}" is not configured`);
     return source.tokens(scope, signal);
   };
+  // Foundry inventory through the Portal-managed connections (management-plane tokens, read only).
+  const inventoryConnections: InventoryConnections = {
+    all: () => settings.snapshot().connections.filter(c => c.subscriptionId).map(c => ({ id: c.id, label: c.label, subscriptionId: c.subscriptionId! })),
+    get: id => {
+      const c = settings.snapshot().connections.find(x => x.id === id);
+      if (!c) throw new GatewayError(404, 'connection_not_found', 'Unknown Foundry connection');
+      return c;
+    },
+    token: (id, scope) => connectionToken(id, scope),
+    list: () => settings.snapshot().connections,
+    warning: null, persistLogins: false, persistenceAvailable: () => false,
+  };
+  // No local settings file online: deployment writes stay off and there are no manual resources.
+  const scratch = join(tmpdir(), `aigw-inventory-${randomUUID()}`);
+  const inventory = await InventoryService.load({ config, connections: inventoryConnections, db: deps.db, settingsPath: `${scratch}.json`, auditPath: `${scratch}.jsonl`, ...(deps.armFetch ? { fetcher: deps.armFetch } : {}) });
+  settings.onChange(() => inventory.refreshMatches());
   const policy = new AppUsagePolicy(issuers, { db: deps.db, ...(deps.now ? { now: deps.now } : {}), onError: () => console.error(JSON.stringify({ code: 'usage_counter_write_failed' })) });
   // Request bodies of end users are not stored online.
   const capture = new CaptureStore();
@@ -270,13 +293,14 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     ...(deps.adapters ? { adapters: deps.adapters } : {}),
     ...deps.extra,
   });
-  if (admin) registerAdminRoutes(app, settings, admin, online);
-  return { app, config, issuers, policy, settings, connectionToken };
+  if (admin) registerAdminRoutes(app, settings, admin, online, inventory);
+  return { app, config, issuers, policy, settings, connectionToken, inventory };
 }
 
 /** Administration API of the online Portal; the request hook admits only administrators, same-origin. */
 const ADMIN_ROUTES = [
   'GET /portal/api/online/settings', 'POST /portal/api/online/settings/:section', 'GET /portal/api/online/audit',
+  'GET /portal/api/online/inventory', 'POST /portal/api/online/inventory/sync', 'POST /portal/api/online/models/from-deployment',
 ] as const;
 
 /** Which entries were added, removed or changed, by ID: the audit summary, never the values. */
@@ -290,7 +314,7 @@ function describeChange(before: readonly { id?: string; appId?: string }[], afte
   return [added.length && `added ${added.join(', ')}`, removed.length && `removed ${removed.join(', ')}`, changed.length && `changed ${changed.join(', ')}`].filter(Boolean).join('; ') || 'no change';
 }
 
-function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: OnlineSettings, admin: Authenticator, online: OnlineConfig): void {
+function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: OnlineSettings, admin: Authenticator, online: OnlineConfig, inventory: InventoryService): void {
   app.get('/portal/api/online/settings', async () => ({
     ...settings.snapshot(),
     // For setting up federated connections: the federated credential trusts this identity.
@@ -308,4 +332,28 @@ function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: On
     return { ...snapshot, identity: { inferenceClientId: online.identity.inferenceClientId } };
   });
   app.get('/portal/api/online/audit', async () => ({ entries: await settings.audit() }));
+
+  app.get('/portal/api/online/inventory', async () => ({ snapshot: inventory.snapshot() }));
+  app.post('/portal/api/online/inventory/sync', async request => {
+    const body = request.body && typeof request.body === 'object' ? request.body as { connectionId?: unknown } : {};
+    const connectionId = typeof body.connectionId === 'string' ? body.connectionId : undefined;
+    const who = await admin.authenticate(request.headers);
+    const snapshot = await inventory.sync(connectionId);
+    await settings.record(who, 'inventory_sync', connectionId ?? 'all', `status ${snapshot.status}; ${snapshot.accounts.length} accounts`).catch(() => {});
+    return { snapshot };
+  });
+  app.post('/portal/api/online/models/from-deployment', async request => {
+    const body = request.body && typeof request.body === 'object' ? { ...request.body as Record<string, unknown> } : {};
+    const version = body.version;
+    delete body.version;
+    if (typeof version !== 'number' || !Number.isSafeInteger(version)) throw new GatewayError(400, 'invalid_request', 'version is required');
+    const input = deploymentModelInput.safeParse(body);
+    if (!input.success) throw new GatewayError(400, 'invalid_model', 'Provide accountId and deployment; id may use letters, digits, . _ -; limits must be positive whole numbers or null.');
+    const who = await admin.authenticate(request.headers);
+    const models = settings.snapshot().models;
+    const model = deriveModel(inventory, input.data, models.map(m => m.id));
+    const account = inventory.account(input.data.accountId);
+    const snapshot = await settings.update('models', [...models, model], version, who, `added ${model.id} from ${account.name}/${input.data.deployment}`);
+    return { ...snapshot, model, identity: { inferenceClientId: online.identity.inferenceClientId } };
+  });
 }

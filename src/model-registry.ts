@@ -7,6 +7,40 @@ import type { InventoryService } from './inventory.ts';
 
 const fileSchema = z.object({ models: z.array(modelSchema) }).strict();
 
+/** Optional choices when adding a discovered deployment as a Gateway model. */
+export const deploymentModelInput = z.object({
+  accountId: z.string(), deployment: z.string(),
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+  protocol: z.enum(['messages', 'responses']).optional(),
+  limits: z.object({ input: z.number().int().positive().nullable(), output: z.number().int().positive().nullable() }).strict().optional(),
+  capabilities: z.object({ tools: z.boolean().nullable(), vision: z.boolean().nullable(), reasoning: z.boolean().nullable() }).strict().optional(),
+}).strict();
+
+/**
+ * Builds a Gateway model from a deployment in the latest inventory: endpoint from the account's
+ * custom subdomain, protocol from the model format, capability defaults, and the account's
+ * connection. Used by the local registry and by the online Portal.
+ */
+export function deriveModel(inventory: Pick<InventoryService, 'account'>, p: z.infer<typeof deploymentModelInput>, takenIds: readonly string[]): Model {
+  const account = inventory.account(p.accountId);
+  const d = (account.deployments ?? []).find(x => x.name === p.deployment);
+  if (!d) throw new GatewayError(404, 'deployment_not_found', 'This deployment is not in the latest inventory. Sync first.');
+  if (d.configured.length) throw new GatewayError(409, 'deployment_already_added', `This deployment is already served as ${d.configured.join(', ')}.`);
+  if (!account.subdomain) throw new GatewayError(400, 'no_endpoint', 'The account has no custom subdomain, so a Foundry endpoint cannot be derived.');
+  const baseModel = d.model ?? d.name;
+  const protocol = p.protocol ?? (/^claude-/i.test(baseModel) || /anthropic/i.test(d.format ?? '') ? 'messages' : d.format === 'OpenAI' ? 'responses' : undefined);
+  if (!protocol) throw new GatewayError(400, 'protocol_required', 'Cannot infer the API for this model format; choose messages or responses.');
+  const id = p.id ?? d.name;
+  if (takenIds.includes(id)) throw new GatewayError(409, 'model_id_exists', `Platform model ID "${id}" is already used; choose another.`);
+  return modelSchema.parse({
+    id, baseModel, version: d.version, protocol, resource: account.name, deployment: d.name,
+    endpoint: `https://${account.subdomain}.services.ai.azure.com/${protocol === 'messages' ? 'anthropic' : 'openai'}/v1/${protocol}`,
+    capabilities: p.capabilities ?? { tools: true, vision: null, reasoning: protocol === 'messages' && isPreservedThinkingModel(baseModel) ? true : null },
+    limits: p.limits ?? { input: null, output: null }, stateful: false,
+    ...(account.connectionId !== 'default' ? { connection: account.connectionId } : {}),
+  });
+}
+
 /**
  * Models added from the Portal. They live in a separate local file and are merged into the running
  * configuration, so the hand-written config is never rewritten. Removing only affects these models.
@@ -34,32 +68,9 @@ export class ModelRegistry {
   /** Builds a model from a discovered deployment; the caller may override id, protocol, limits and capabilities. */
   addFromInventory(inventory: InventoryService, value: unknown): Promise<Model> { return this.serial.run(() => this.addFromInventoryNow(inventory, value)); }
   private async addFromInventoryNow(inventory: InventoryService, value: unknown): Promise<Model> {
-    const input = z.object({
-      accountId: z.string(), deployment: z.string(),
-      id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
-      protocol: z.enum(['messages', 'responses']).optional(),
-      limits: z.object({ input: z.number().int().positive().nullable(), output: z.number().int().positive().nullable() }).strict().optional(),
-      capabilities: z.object({ tools: z.boolean().nullable(), vision: z.boolean().nullable(), reasoning: z.boolean().nullable() }).strict().optional(),
-    }).strict().safeParse(value);
+    const input = deploymentModelInput.safeParse(value);
     if (!input.success) throw new GatewayError(400, 'invalid_model', 'Provide accountId and deployment; id may use letters, digits, . _ -; limits must be positive whole numbers or null.');
-    const p = input.data;
-    const account = inventory.account(p.accountId);
-    const d = (account.deployments ?? []).find(x => x.name === p.deployment);
-    if (!d) throw new GatewayError(404, 'deployment_not_found', 'This deployment is not in the latest inventory. Sync first.');
-    if (d.configured.length) throw new GatewayError(409, 'deployment_already_added', `This deployment is already served as ${d.configured.join(', ')}.`);
-    if (!account.subdomain) throw new GatewayError(400, 'no_endpoint', 'The account has no custom subdomain, so a Foundry endpoint cannot be derived.');
-    const baseModel = d.model ?? d.name;
-    const protocol = p.protocol ?? (/^claude-/i.test(baseModel) || /anthropic/i.test(d.format ?? '') ? 'messages' : d.format === 'OpenAI' ? 'responses' : undefined);
-    if (!protocol) throw new GatewayError(400, 'protocol_required', 'Cannot infer the API for this model format; choose messages or responses.');
-    const id = p.id ?? d.name;
-    if (this.config.models.some(m => m.id === id)) throw new GatewayError(409, 'model_id_exists', `Platform model ID "${id}" is already used; choose another.`);
-    const model: Model = modelSchema.parse({
-      id, baseModel, version: d.version, protocol, resource: account.name, deployment: d.name,
-      endpoint: `https://${account.subdomain}.services.ai.azure.com/${protocol === 'messages' ? 'anthropic' : 'openai'}/v1/${protocol}`,
-      capabilities: p.capabilities ?? { tools: true, vision: null, reasoning: protocol === 'messages' && isPreservedThinkingModel(baseModel) ? true : null },
-      limits: p.limits ?? { input: null, output: null }, stateful: false,
-      ...(account.connectionId !== 'default' ? { connection: account.connectionId } : {}),
-    });
+    const model = deriveModel(inventory, input.data, this.config.models.map(m => m.id));
     const parsed = configSchema.safeParse({ ...this.config, models: [...this.config.models, model] });
     if (!parsed.success) throw new GatewayError(400, 'invalid_model', 'The derived model does not satisfy the Gateway configuration rules.');
     await this.save([...this.added, model]);

@@ -386,4 +386,62 @@ describe('online Gateway', () => {
       expect((await call('POST', '/v1/responses', { authorization: `Bearer ${appToken()}` }, { model: 'gpt-portal', input: 'x' })).statusCode).toBe(200);
     });
   });
+
+  describe('Foundry inventory in the Portal', () => {
+    const ADMIN = 'aaaaaaaa-0000-0000-0000-000000000001';
+    const SUB = '44444444-0000-0000-0000-000000000000', TENANT = '55555555-0000-0000-0000-000000000000', APP = '66666666-0000-0000-0000-000000000000';
+    const ACCOUNT = `/subscriptions/${SUB}/resourceGroups/AOAI-Demo/providers/Microsoft.CognitiveServices/accounts/AOAI-Demo-EUS`;
+
+    it('syncs a federated connection with its management token and adds a deployment as a model', async () => {
+      const local = await loadConfig();
+      const online = onlineConfigSchema.parse({
+        publicOrigin: ORIGIN, identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' },
+        databaseUrl: 'postgresql://aigw-ledger@db.example:5432/aigw?sslmode=verify-full',
+        portal: { enabled: true, adminRole: 'Gateway.Admin', adminObjectIds: [ADMIN] },
+        issuers: [{ kind: 'app', appId: 'chat-app', issuer: 'https://auth.chat.example', jwksUri: 'https://auth.chat.example/jwks', audience: 'aigw' }],
+        models: [local.models[1]!].map(m => ({ ...m, endpoint: 'https://home.services.ai.azure.com/openai/v1/responses' })),
+      });
+      const db = await openDatabase();
+      closers.push(() => db.close().catch(() => {}));
+      await migrate(db);
+      const armAuth: string[] = [];
+      const armFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        armAuth.push(String(new Headers(init?.headers).get('authorization')));
+        const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
+        if (url.includes('/deployments?')) return json({ value: [{ name: 'claude-sonnet-5-5', sku: { name: 'GlobalStandard', capacity: 250 }, properties: { model: { name: 'claude-sonnet-5-5', version: '2', format: 'Anthropic' }, provisioningState: 'Succeeded' } }] });
+        if (url.includes('/accounts?')) return json({ value: [{ id: ACCOUNT, name: 'AOAI-Demo-EUS', location: 'eastus', kind: 'AIServices', sku: { name: 'S0' }, properties: { customSubDomainName: 'aoai-demo-eus', endpoint: 'https://aoai-demo-eus.cognitiveservices.azure.com/', provisioningState: 'Succeeded' } }] });
+        return json({ value: [] });
+      }) as typeof fetch;
+      const credential = { async getToken(scope: string) { return { token: `mi:${scope}`, expiresOnTimestamp: Date.now() + 3600_000 }; } };
+      const federatedCredential = (_t: string, _c: string, assertion: (scope: string) => Promise<string>) => ({ async getToken(scope: string) { await assertion('api://AzureADTokenExchange/.default'); return { token: `fed:${scope}`, expiresOnTimestamp: Date.now() + 3600_000 }; } });
+      const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
+      const { app } = await createOnlineGateway(online, { db, ledger: new SqlLedger(db), credential, jwks, federatedCredential, armFetch });
+      closers.push(() => app.close());
+      const admin = { host: 'aigw.example.com', 'x-ms-client-principal': principal(['Gateway.Admin'], ADMIN), 'x-ms-client-principal-idp': 'aad', origin: ORIGIN };
+      const call = (method: 'GET' | 'POST', url: string, payload?: unknown) => app.inject({ method, url, headers: admin, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
+
+      const start = (await call('GET', '/portal/api/online/settings')).json();
+      const connection = { id: 'me', label: 'ME-MngEnvMCAP', kind: 'federated', tenantId: TENANT, subscriptionId: SUB, clientId: APP };
+      expect((await call('POST', '/portal/api/online/settings/connections', { value: [connection], version: start.versions.connections })).statusCode).toBe(200);
+      const synced = (await call('POST', '/portal/api/online/inventory/sync', { connectionId: 'me' })).json().snapshot;
+      expect(synced.accounts.map((a: { name: string }) => a.name)).toEqual(['AOAI-Demo-EUS']);
+      expect(new Set(armAuth)).toEqual(new Set(['Bearer fed:https://management.azure.com/.default']));
+
+      const added = await call('POST', '/portal/api/online/models/from-deployment', { accountId: ACCOUNT, deployment: 'claude-sonnet-5-5', limits: { input: 200000, output: 64000 }, version: start.versions.models });
+      expect(added.statusCode).toBe(200);
+      expect(added.json().model).toMatchObject({ id: 'claude-sonnet-5-5', protocol: 'messages', connection: 'me', endpoint: 'https://aoai-demo-eus.services.ai.azure.com/anthropic/v1/messages', limits: { input: 200000, output: 64000 } });
+      const listed = (await call('GET', '/portal/api/online/inventory')).json().snapshot;
+      expect(listed.accounts[0].deployments[0].configured).toEqual(['claude-sonnet-5-5']);
+      const again = await call('POST', '/portal/api/online/models/from-deployment', { accountId: ACCOUNT, deployment: 'claude-sonnet-5-5', version: added.json().versions.models });
+      expect(again.json().error.type).toBe('deployment_already_added');
+      const models = await app.inject({ method: 'GET', url: '/v1/models', headers: { host: 'aigw.example.com', authorization: `Bearer ${appToken()}` } });
+      expect(models.json().data.map((m: { id: string }) => m.id)).toContain('claude-sonnet-5-5');
+      const audit = (await call('GET', '/portal/api/online/audit')).json().entries.map((e: { action: string; summary: string }) => `${e.action}: ${e.summary}`);
+      expect(audit).toEqual(['update_models: added claude-sonnet-5-5 from AOAI-Demo-EUS/claude-sonnet-5-5', 'inventory_sync: status ok; 1 accounts', 'update_connections: added me']);
+      // A connection still used by a model cannot be removed.
+      const now = (await call('GET', '/portal/api/online/settings')).json();
+      expect((await call('POST', '/portal/api/online/settings/connections', { value: [], version: now.versions.connections })).statusCode).toBe(409);
+    });
+  });
 });
