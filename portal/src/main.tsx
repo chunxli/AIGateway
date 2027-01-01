@@ -14,6 +14,8 @@ import { Clients } from './pages/Clients';
 import { AddSubscription } from './pages/AddSubscription';
 import { CostAlertDialog, Costs, type CostState } from './pages/Costs';
 import { Apps } from './pages/Apps';
+import { OnlineFoundry } from './pages/OnlineFoundry';
+import { OnlineAudit } from './pages/OnlineAudit';
 import './style.css';
 
 const pages = {
@@ -30,6 +32,8 @@ const pages = {
   limits: { title: '额度设置', icon: 'limits', render: Limits },
   data: { title: '数据管理', icon: 'data', render: DataManagement },
   apps: { title: '接入方', icon: 'plug', render: Apps },
+  foundry: { title: 'Foundry 连接', icon: 'inventory', render: OnlineFoundry },
+  audit: { title: '审计日志', icon: 'requests', render: OnlineAudit },
 } satisfies Record<string, { title: string; icon: IconName; render: (p: { ctx: Ctx }) => React.ReactNode }>;
 type Section = keyof typeof pages;
 const navGroups: { label: string; items: Section[] }[] = [
@@ -40,7 +44,7 @@ const navGroups: { label: string; items: Section[] }[] = [
 ];
 // Online: a read-only view of a shared deployment; local-only tools and settings are not offered.
 const onlineNavGroups: { label: string; items: Section[] }[] = [
-  { label: '工作区', items: ['overview', 'apps'] },
+  { label: '工作区', items: ['overview', 'apps', 'foundry', 'audit'] },
   { label: '观测', items: ['requests', 'usage', 'performance'] },
   { label: '工具', items: ['playground'] },
 ];
