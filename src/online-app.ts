@@ -34,7 +34,7 @@ export const onlineConfigSchema = z.object({
     // holds the Foundry role. Models select one with "connection": "<name>". No secrets involved.
     federated: z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), z.object({ tenantId: z.guid(), clientId: z.guid() }).strict()).default({}),
   }).strict(),
-  // postgresql://<database-role>@<server>.postgres.database.azure.com:5432/<db>?sslmode=require
+  // postgresql://<database-role>@<server>.postgres.database.azure.com:5432/<db>?sslmode=verify-full
   databaseUrl: z.string().regex(/^postgres(ql)?:\/\/[^:@/]+@/, 'databaseUrl must name the database role and carry no password'),
   issuers: issuersSchema.refine(list => list.length > 0, 'At least one trusted issuer is required'),
   portal: z.object({

@@ -61,12 +61,13 @@ export async function openDatabase(url?: string, dataDir?: string, options: { pa
   if (url) {
     // A password function supplies a fresh Entra access token per connection (managed identity);
     // the URL then carries no password at all.
-    const auth = options.password ? { password: options.password } : {};
-    // Short timeouts keep request-path writes from hanging; list and export reads get more room.
-    const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 15000, ...auth });
+    const target = postgresTarget(url, options.password);
+    // A query timeout keeps request-path writes from hanging; list and export reads get more room.
+    // 10 s to connect: a first TLS connection with Entra token validation can take several seconds.
+    const pool = new pg.Pool({ ...target, connectionTimeoutMillis: 10_000, query_timeout: 15000 });
     const transaction = async (sql: string) => {
       // A dedicated client without query_timeout: index builds on a large table can take a while.
-      const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000, ...auth });
+      const client = new pg.Client({ ...target, connectionTimeoutMillis: 10_000 });
       await client.connect();
       try {
         await client.query('BEGIN');
@@ -87,6 +88,21 @@ export async function openDatabase(url?: string, dataDir?: string, options: { pa
   return {
     query: (s, p) => db.query<Record<string, unknown>>(s, p), exec: s => db.exec(s), transaction: s => pgliteTransaction(db, s), dump: () => db.dumpDataDir('gzip'),
     close: async () => { try { await db.close(); } finally { await release(); } },
+  };
+}
+/**
+ * pg options for a server URL. With a password function (Entra tokens) the fields are passed one by
+ * one: pg merges a parsed connection string over explicit options, and the URL's empty password
+ * would silently replace the function. TLS verifies the server certificate unless sslmode=disable.
+ */
+export function postgresTarget(url: string, password?: () => Promise<string>): pg.PoolConfig {
+  if (!password) return { connectionString: url };
+  const u = new URL(url);
+  return {
+    host: u.hostname, port: Number(u.port) || 5432,
+    database: decodeURIComponent(u.pathname.replace(/^\//, '')) || 'postgres',
+    user: decodeURIComponent(u.username), password,
+    ssl: u.searchParams.get('sslmode') === 'disable' ? false : { rejectUnauthorized: true, servername: u.hostname },
   };
 }
 async function pgliteTransaction(db: PGlite, sql: string): Promise<void> { await db.transaction(async tx => { await tx.exec(sql); }); }

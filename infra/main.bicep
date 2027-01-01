@@ -192,7 +192,7 @@ var gatewayConfig = union(gatewaySettings, {
     ledgerClientId: runtimeIdentity.properties.clientId
     federated: toObject(federatedUpstreams, f => f.name, f => { tenantId: f.tenantId, clientId: f.clientId })
   }
-  databaseUrl: 'postgresql://${runtimeIdentity.name}@${pgHost}:5432/${databaseName}?sslmode=require'
+  databaseUrl: 'postgresql://${runtimeIdentity.name}@${pgHost}:5432/${databaseName}?sslmode=verify-full'
 })
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {

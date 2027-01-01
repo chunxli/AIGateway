@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
-import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
+import { createRequire } from 'node:module';
+import { migrate, openDatabase, postgresTarget, SqlLedger } from '../src/db/ledger.ts';
 import { restoreRequestSnapshot } from '../src/db/recovery.ts';
 import { loadConfig } from '../src/config.ts';
 
@@ -128,4 +129,17 @@ it('restores a validated local request snapshot once and keeps original timestam
     await db.close();
     await rm(directory, { recursive: true });
   }
+});
+
+it('keeps the Entra token function as the PostgreSQL password instead of the URL\'s empty password', async () => {
+  // pg's own option merging (CommonJS internals, no typings of their own).
+  const ConnectionParameters = createRequire(import.meta.url)('pg/lib/connection-parameters.js') as new (config: unknown) => unknown;
+  const token = async () => 'entra-token';
+  const target = postgresTarget('postgresql://aigw-id-runtime@db.example.com:5432/aigw?sslmode=verify-full', token);
+  const params = new ConnectionParameters(target) as unknown as { user: string; password: unknown; database: string; host: string; port: number; ssl: unknown };
+  expect(params.password).toBe(token);
+  expect({ user: params.user, database: params.database, host: params.host, port: params.port }).toEqual({ user: 'aigw-id-runtime', database: 'aigw', host: 'db.example.com', port: 5432 });
+  expect(params.ssl).toEqual({ rejectUnauthorized: true, servername: 'db.example.com' });
+  // Without a token function the URL is used as is.
+  expect(postgresTarget('postgresql://u:p@h/db')).toEqual({ connectionString: 'postgresql://u:p@h/db' });
 });
