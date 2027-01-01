@@ -1,0 +1,121 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { startMock } from '../src/testkit/mock.ts';
+import { loadConfig } from '../src/config.ts';
+import { migrate, openDatabase, SqlLedger } from '../src/db/ledger.ts';
+import { JwksCache } from '../src/auth/jwks.ts';
+import { createOnlineGateway, onlineConfigSchema, type OnlineConfig } from '../src/online-app.ts';
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const c of closers.splice(0).reverse()) await c(); });
+
+const key = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const jwk = { ...key.publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'ES256' };
+const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+function appToken(over: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const h = b64({ alg: 'ES256', kid: 'k1', typ: 'JWT' });
+  const p = b64({ iss: 'https://auth.chat.example', aud: 'aigw', sub: 'user-1', iat: now, exp: now + 600, ...over });
+  return `${h}.${p}.${sign('sha256', Buffer.from(`${h}.${p}`), { key: key.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+}
+const ORIGIN = 'https://aigw.example.com';
+const principal = (roles: string[], oid = 'admin-oid') => Buffer.from(JSON.stringify({
+  auth_typ: 'aad', claims: [...roles.map(r => ({ typ: 'roles', val: r })), { typ: 'http://schemas.microsoft.com/identity/claims/objectidentifier', val: oid }],
+})).toString('base64');
+
+async function setup(over: Partial<OnlineConfig> = {}) {
+  const upstream: { headers: Record<string, unknown>; body: Record<string, unknown> }[] = [];
+  const mock = await startMock({ onRequest: (_p, body, headers) => upstream.push({ headers, body }) });
+  closers.push(() => mock.close());
+  const local = await loadConfig();
+  const online = onlineConfigSchema.parse({
+    publicOrigin: ORIGIN,
+    identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' },
+    databaseUrl: 'postgresql://aigw-ledger@db.example:5432/aigw?sslmode=require',
+    issuers: [{ kind: 'app', appId: 'chat-app', issuer: 'https://auth.chat.example', jwksUri: 'https://auth.chat.example/jwks', audience: 'aigw' }],
+    models: local.models.map(m => ({ ...m, endpoint: `${mock.baseUrl}/v1/${m.protocol}` })),
+    ...over,
+  });
+  const db = await openDatabase();
+  closers.push(() => db.close().catch(() => {}));
+  await migrate(db);
+  const ledger = new SqlLedger(db);
+  const scopes: string[] = [];
+  const credential = { async getToken(scope: string) { scopes.push(scope); return { token: 'mi-token', expiresOnTimestamp: Date.now() + 3600_000 }; } };
+  const jwks = new JwksCache({ fetcher: (async () => new Response(JSON.stringify({ keys: [jwk] }))) as unknown as typeof fetch });
+  const { app } = createOnlineGateway(online, { db, ledger, credential, jwks, allowLocalUpstream: true });
+  closers.push(() => app.close());
+  const call = (method: 'GET' | 'POST', url: string, headers: Record<string, string> = {}, payload?: unknown) =>
+    app.inject({ method, url, headers: { host: 'aigw.example.com', ...headers }, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
+  return { app, ledger, db, upstream, scopes, call };
+}
+
+describe('online Gateway', () => {
+  it('serves app-token callers through the managed identity and records them in the ledger', async () => {
+    const { call, upstream, scopes, ledger } = await setup();
+    const auth = { authorization: `Bearer ${appToken()}` };
+    const json = await call('POST', '/v1/responses', auth, { model: 'mock-gpt', input: 'hi' });
+    expect(json.statusCode).toBe(200);
+    const stream = await call('POST', '/v1/messages', auth, { model: 'mock-claude', messages: [{ role: 'user', content: 'hi' }], stream: true });
+    expect(stream.statusCode).toBe(200);
+    expect(stream.body).toContain('message_stop');
+    expect(upstream.map(u => u.headers.authorization)).toEqual(['Bearer mi-token', 'Bearer mi-token']);
+    expect(scopes).toEqual(['https://ai.azure.com/.default']);
+    await new Promise(r => setTimeout(r, 50));
+    const rows = await ledger.list('chat-app:user-1');
+    expect(rows.map(r => r.status).sort()).toEqual(['success', 'success']);
+    expect((await call('GET', '/v1/models', auth)).json().data).toHaveLength(2);
+  });
+
+  it('rejects missing, invalid and browser-origin API calls', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/v1/responses', {}, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(401);
+    expect((await call('POST', '/v1/responses', { authorization: 'Bearer local-key' }, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(401);
+    expect((await call('POST', '/v1/responses', { authorization: `Bearer ${appToken({ aud: 'other' })}` }, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(401);
+    expect((await call('POST', '/v1/responses', { authorization: `Bearer ${appToken()}`, origin: 'https://evil.example' }, { model: 'mock-gpt', input: 'x' })).statusCode).toBe(403);
+  });
+
+  it('answers probes without credentials and reports an unavailable database as not ready', async () => {
+    const { call, db } = await setup();
+    expect((await call('GET', '/healthz')).json()).toEqual({ status: 'ok' });
+    expect((await call('GET', '/readyz')).statusCode).toBe(200);
+    await db.close();
+    expect((await call('GET', '/readyz')).statusCode).toBe(503);
+  });
+
+  it('does not expose local-only routes', async () => {
+    const { call } = await setup();
+    const admin = { 'x-ms-client-principal': principal(['Gateway.Admin']), 'x-ms-client-principal-idp': 'aad', origin: ORIGIN };
+    for (const [method, url] of [['POST', '/portal/api/upstream-identity/start'], ['GET', '/portal/api/clients'], ['POST', '/portal/api/capture/settings'],
+      ['POST', '/portal/api/ledger/backup'], ['POST', '/portal/api/benchmarks'], ['POST', '/admin/shutdown'], ['GET', '/health'], ['GET', '/admin/requests']] as const)
+      expect((await call(method, url, admin, method === 'POST' ? {} : undefined)).statusCode, `${method} ${url}`).toBe(404);
+  });
+
+  it('admits Portal administrators from the built-in authentication only, with the admin role and exact origin', async () => {
+    const { call } = await setup();
+    const signedIn = (roles: string[]) => ({ 'x-ms-client-principal': principal(roles), 'x-ms-client-principal-idp': 'aad' });
+    expect((await call('GET', '/portal/api/status', signedIn(['Gateway.Admin']))).statusCode).toBe(200);
+    expect((await call('GET', '/portal/api/status')).statusCode).toBe(401);
+    expect((await call('GET', '/portal/api/status', { 'x-ms-client-principal': principal(['Gateway.Admin']) })).statusCode).toBe(401);
+    expect((await call('GET', '/portal/api/status', signedIn(['Reader']))).statusCode).toBe(403);
+    expect((await call('GET', '/portal/api/status', { ...signedIn(['Gateway.Admin']), host: 'evil.example' })).statusCode).toBe(403);
+    // An app token does not open the Portal.
+    expect((await call('GET', '/portal/api/status', { authorization: `Bearer ${appToken()}` })).statusCode).toBe(401);
+  });
+
+  it('can run with the Portal disabled and in a production environment', async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const { call } = await setup({ portal: { enabled: false, adminRole: 'Gateway.Admin' } });
+      expect((await call('GET', '/portal/api/status', { 'x-ms-client-principal': principal(['Gateway.Admin']), 'x-ms-client-principal-idp': 'aad' })).statusCode).toBe(404);
+      expect((await call('GET', '/healthz')).statusCode).toBe(200);
+    } finally { process.env.NODE_ENV = previous; }
+  });
+
+  it('refuses configurations with a password in the database URL or plain-http origin', () => {
+    const base = { publicOrigin: ORIGIN, identity: { inferenceClientId: '00000000-0000-0000-0000-000000000001' }, databaseUrl: 'postgresql://role@h/db', issuers: [{ kind: 'app', appId: 'a', issuer: 'https://x', jwksUri: 'https://x/j', audience: 'aigw' }], models: [] };
+    expect(() => onlineConfigSchema.parse({ ...base, databaseUrl: 'postgresql://role:secret@h/db' })).toThrow('no password');
+    expect(() => onlineConfigSchema.parse({ ...base, publicOrigin: 'http://aigw.example.com' })).toThrow();
+  });
+});

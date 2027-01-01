@@ -31,6 +31,12 @@ import { PortalUpstreamAuth } from './upstream-auth.ts';
 
 export interface AuthOptions { /** Also accept the inference-only client key (model calls under /v1). */ allowClientKey?: boolean }
 export interface Authenticator { authenticate(headers: Record<string, unknown>, options?: AuthOptions): Promise<string> }
+/**
+ * Online deployment behind a TLS-terminating ingress: any peer may connect, API callers are verified
+ * by the configured authenticator, and the Portal (when enabled) accepts only its public origin and
+ * the administrator identity from `portalAuthenticator`.
+ */
+export interface OnlineNetwork { kind: 'online'; publicOrigin: string; portalAuthenticator?: Authenticator }
 export function devAuthenticator(secret: string): Authenticator {
   const client = clientKey(secret);
   return { async authenticate(headers, options) {
@@ -87,16 +93,33 @@ export interface GatewayOptions {
   onShutdown?: () => void;
   /** Extra provider adapters; Foundry is built in. Every configured model must have one. */
   adapters?: ProviderAdapter[];
+  /** Local (default): loopback peers and the local key. Online: see OnlineNetwork. */
+  network?: OnlineNetwork;
+  /** Online readiness check for /readyz, e.g. a database ping. */
+  ready?: () => Promise<boolean>;
 }
 export function createGateway(options: GatewayOptions) {
-  if (process.env.NODE_ENV === 'production') throw new Error('Phase 1 dev authentication must not run in production');
+  const online = options.network?.kind === 'online' ? options.network : undefined;
+  if (process.env.NODE_ENV === 'production' && !online) throw new Error('Phase 1 dev authentication must not run in production');
   const { config, ledger } = options;
   // Per-process token for benchmark requests issued through app.inject; it never leaves the process.
   const internalToken = `${randomUUID()}${randomUUID()}`;
   const internal = (headers: Record<string, unknown>) => headers['x-aigw-internal'] === internalToken;
   const authenticator: Authenticator = { authenticate: (headers, opts) => internal(headers) ? Promise.resolve('dev-local') : options.authenticator.authenticate(headers, opts) };
+  // Online, Portal routes use the administrator identity from the hosting platform instead.
+  const portalAuthenticator: Authenticator = online
+    ? { authenticate: headers => online.portalAuthenticator ? online.portalAuthenticator.authenticate(headers) : Promise.reject(new GatewayError(404, 'not_found', 'The Portal is not enabled')) }
+    : authenticator;
+  // The caller is resolved once per request by the onRequest hook and read by the routes.
+  const callers = new WeakMap<FastifyRequest, string>();
+  const callerOf = (request: FastifyRequest): string => {
+    const caller = callers.get(request);
+    if (!caller) throw new GatewayError(401, 'unauthorized', 'Authentication required');
+    return caller;
+  };
   const modelCall = (path: string) => path === '/v1/messages' || path === '/v1/responses' || path === '/v1/models' || path === '/v1/chat/completions';
-  if (config.mode === 'azure' && !options.guard) throw new Error('Azure mode requires an authorized real-call guard');
+  // Locally, real calls need the acceptance guard; online, per-app limits take its place.
+  if (config.mode === 'azure' && !options.guard && !online) throw new Error('Azure mode requires an authorized real-call guard');
   const app = Fastify({
     bodyLimit: 8 * 1024 * 1024, logController: new Fastify.LogController({ disableRequestLogging: true }),
     logger: options.logger ? { level: 'info', stream: options.logStream, redact: ['req', 'res', 'err', 'authorization', 'apiKey', 'token', 'body', 'headers'] } : false,
@@ -152,28 +175,44 @@ export function createGateway(options: GatewayOptions) {
     }
   });
   app.addHook('onRequest', async (request, reply) => {
-    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.raw.socket.remoteAddress ?? ''))
+    if (!online && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.raw.socket.remoteAddress ?? ''))
       throw new GatewayError(403, 'loopback_required', 'Local development mode only accepts loopback peers');
     // Decide by the route Fastify matched, not the raw URL: the router decodes percent-escapes, so
     // a raw check would let /%70ortal/... reach Portal handlers without the Portal's origin rules.
     const raw = request.raw.url?.split('?')[0] ?? '';
     const path = request.routeOptions.url ?? decodedPath(raw);
+    if (online) {
+      // Only routes that make sense for a shared deployment exist online; local features that write
+      // local files, start interactive sign-ins or store request bodies are never reachable.
+      if (!ONLINE_ROUTES.has(`${request.method} ${path}`)) throw new GatewayError(404, 'not_found', 'Not found');
+      // Liveness and readiness probes: no credentials, no details in the answer.
+      if (path === '/healthz' || path === '/readyz') return;
+    }
     const portal = path.startsWith('/portal/');
     if (portal) {
       reply.header('cache-control', 'no-store');
-      const address = app.server.address();
-      const port = address && typeof address !== 'string' ? address.port : config.port;
-      const authority = `127.0.0.1:${port}`;
-      if (request.headers.host !== authority || (request.headers.origin !== undefined && request.headers.origin !== `http://${authority}`))
-        throw new GatewayError(403, 'browser_origin_denied', 'Portal requires the exact loopback origin');
+      let origin: string;
+      if (online) origin = online.publicOrigin;
+      else {
+        const address = app.server.address();
+        origin = `http://127.0.0.1:${address && typeof address !== 'string' ? address.port : config.port}`;
+      }
+      if (request.headers.host !== new URL(origin).host || (request.headers.origin !== undefined && request.headers.origin !== origin))
+        throw new GatewayError(403, 'browser_origin_denied', 'Portal requires its exact origin');
       if (request.method === 'GET' && ['/portal/', '/portal/app.js', '/portal/app.css'].includes(path)) return;
-      if (request.method !== 'GET' && request.headers.origin !== `http://${authority}`)
+      if (request.method !== 'GET' && request.headers.origin !== origin)
         throw new GatewayError(403, 'browser_origin_denied', 'Portal mutations require an exact same-origin browser request');
     } else if (request.headers.origin !== undefined) {
-      throw new GatewayError(403, 'browser_origin_denied', 'Browser calls are disabled outside the local Portal');
+      throw new GatewayError(403, 'browser_origin_denied', 'Browser calls are disabled outside the Portal');
     }
-    await authenticator.authenticate(request.headers, { allowClientKey: !portal && modelCall(path) });
+    callers.set(request, portal
+      ? await portalAuthenticator.authenticate(request.headers)
+      : await authenticator.authenticate(request.headers, { allowClientKey: modelCall(path) }));
   });
+  if (online) {
+    app.get('/healthz', async () => ({ status: 'ok' }));
+    app.get('/readyz', async (_request, reply) => (await options.ready?.().catch(() => false) ?? true) ? { status: 'ready' } : reply.code(503).send({ status: 'not_ready' }));
+  }
   for (const [route, filename, contentType] of [
     ['/portal/', 'index.html', 'text/html; charset=utf-8'],
     ['/portal/app.js', 'app.js', 'text/javascript; charset=utf-8'],
@@ -217,7 +256,7 @@ export function createGateway(options: GatewayOptions) {
   app.post('/portal/api/upstream-identity/disconnect', async () => { identity.disconnect(); return identity.status(); });
   // The Portal and local scripts read the same request list.
   const listRequests = async (request: FastifyRequest, reply: FastifyReply) => {
-    const caller = await authenticator.authenticate(request.headers);
+    const caller = callerOf(request);
     const range = listOptions(request.query);
     try { return { data: withEstimates(await ledger.list(caller, range)), total: ledger.count ? await ledger.count(caller, range) : undefined }; }
     catch { app.log.error({ code: 'ledger_unavailable' }, 'Request records unavailable'); return reply.code(503).send({ error: { type: 'ledger_unavailable', message: 'Ledger unavailable' } }); }
@@ -285,11 +324,11 @@ export function createGateway(options: GatewayOptions) {
     return await capture.state();
   });
   app.get('/portal/api/requests/:id/capture', async request => {
-    const caller = await authenticator.authenticate(request.headers);
+    const caller = callerOf(request);
     return { capture: await capture.get(String(object(request.params).id), caller) };
   });
   app.get('/portal/api/requests.csv', async (request, reply) => {
-    const caller = await authenticator.authenticate(request.headers);
+    const caller = callerOf(request);
     const range = { ...listOptions(request.query), limit: MAX_LIST };
     let rows, total;
     try { rows = withEstimates(await ledger.list(caller, range)); total = rows.length < MAX_LIST ? rows.length : await ledger.count?.(caller, range); }
@@ -380,7 +419,7 @@ export function createGateway(options: GatewayOptions) {
     const connectionId = String(object(request.query).connectionId ?? '');
     needConnections().get(connectionId);
     const month = costMonth();
-    const caller = await authenticator.authenticate(request.headers);
+    const caller = callerOf(request);
     const rows = withEstimates(await ledger.list(caller, { since: new Date(`${month}-01T00:00:00Z`), limit: MAX_LIST }));
     return reconcile({ connectionId, month, cost: costs.result(connectionId), accounts: options.inventory?.snapshot()?.accounts ?? [], models: config.models, rows, ledgerTruncated: rows.length >= MAX_LIST });
   });
@@ -403,8 +442,8 @@ export function createGateway(options: GatewayOptions) {
   app.post('/v1/chat/completions', async () => { throw new GatewayError(501, 'unsupported_protocol', 'Chat Completions is not implemented'); });
 
   /** Validates the client request and resolves its model, thinking plan and response affinity. */
-  async function resolveInference(protocol: Protocol, path: string, request: FastifyRequest) {
-    const caller = await authenticator.authenticate(request.headers, { allowClientKey: modelCall(path) });
+  async function resolveInference(protocol: Protocol, request: FastifyRequest) {
+    const caller = callerOf(request);
     const input = request.body;
     const id = input && typeof input === 'object' && 'model' in input ? input.model : undefined;
     const model = config.models.find(m => m.id === id);
@@ -590,7 +629,7 @@ export function createGateway(options: GatewayOptions) {
   for (const protocol of ['messages', 'responses'] as const) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {
       app.post(path, async (request, reply) => {
-        const resolved = await resolveInference(protocol, path, request);
+        const resolved = await resolveInference(protocol, request);
         const controller = new AbortController();
         const start = performance.now();
         const attemptId = randomUUID();
@@ -658,6 +697,14 @@ interface Run {
   status: string; errorCode: string | null; httpStatus: number | null; ttfb: number | null; upstreamRequestId: string | null;
   upstreamHeaders: { servedModel: string | null; region: string | null; processedTier: string | null; rateLimit: RateLimit | null } | null;
 }
+/** Method and route pairs served by the online Gateway; everything else answers 404 there. */
+const ONLINE_ROUTES = new Set([
+  'GET /healthz', 'GET /readyz',
+  'POST /v1/messages', 'POST /v1/responses', 'GET /v1/models', 'POST /v1/chat/completions',
+  'GET /portal/', 'GET /portal/app.js', 'GET /portal/app.css',
+  'GET /portal/api/status', 'GET /portal/api/requests', 'GET /portal/api/requests.csv',
+  'POST /portal/api/messages', 'POST /portal/api/responses', 'GET /portal/api/apps',
+]);
 function decodedPath(raw: string): string {
   try { return decodeURIComponent(raw); } catch { return raw; }
 }

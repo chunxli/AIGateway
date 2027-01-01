@@ -53,13 +53,16 @@ export interface Database {
  * url: external PostgreSQL. dataDir: embedded PGlite persisted to a local folder (same SQL and
  * migrations as PostgreSQL). Neither: in-memory PGlite for tests.
  */
-export async function openDatabase(url?: string, dataDir?: string): Promise<Database> {
+export async function openDatabase(url?: string, dataDir?: string, options: { password?: () => Promise<string> } = {}): Promise<Database> {
   if (url) {
+    // A password function supplies a fresh Entra access token per connection (managed identity);
+    // the URL then carries no password at all.
+    const auth = options.password ? { password: options.password } : {};
     // Short timeouts keep request-path writes from hanging; list and export reads get more room.
-    const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 15000 });
+    const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 15000, ...auth });
     const transaction = async (sql: string) => {
       // A dedicated client without query_timeout: index builds on a large table can take a while.
-      const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+      const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000, ...auth });
       await client.connect();
       try {
         await client.query('BEGIN');
