@@ -78,6 +78,11 @@ describe('online Gateway', () => {
   it('answers probes without credentials and reports an unavailable database as not ready', async () => {
     const { call, db } = await setup();
     expect((await call('GET', '/healthz')).json()).toEqual({ status: 'ok' });
+    // After sign-in the platform may send the browser to the site root: it leads to the Portal.
+    for (const path of ['/', '/portal']) {
+      const r = await call('GET', path);
+      expect([r.statusCode, r.headers.location]).toEqual([302, '/portal/']);
+    }
     expect((await call('GET', '/readyz')).statusCode).toBe(200);
     await db.close();
     expect((await call('GET', '/readyz')).statusCode).toBe(503);

@@ -196,8 +196,9 @@ export function createGateway(options: GatewayOptions) {
       // local files, start interactive sign-ins or store request bodies are never reachable.
       const key = `${request.method} ${path}`;
       if (!ONLINE_ROUTES.has(key) && !online.routes?.includes(key)) throw new GatewayError(404, 'not_found', 'Not found');
-      // Liveness and readiness probes: no credentials, no details in the answer.
-      if (path === '/healthz' || path === '/readyz') return;
+      // Liveness and readiness probes: no credentials, no details in the answer. The site root
+      // only redirects to the Portal (after sign-in the platform may return the browser to "/").
+      if (path === '/healthz' || path === '/readyz' || path === '/' || path === '/portal') return;
     }
     const portal = path.startsWith('/portal/');
     if (portal) {
@@ -222,6 +223,8 @@ export function createGateway(options: GatewayOptions) {
   });
   if (online) {
     app.get('/healthz', async () => ({ status: 'ok' }));
+    app.get('/', async (_request, reply) => reply.redirect('/portal/', 302));
+    app.get('/portal', async (_request, reply) => reply.redirect('/portal/', 302));
     app.get('/readyz', async (_request, reply) => (await options.ready?.().catch(() => false) ?? true) ? { status: 'ready' } : reply.code(503).send({ status: 'not_ready' }));
   }
   for (const [route, filename, contentType] of [
@@ -733,7 +736,7 @@ interface Run {
 }
 /** Method and route pairs served by the online Gateway; everything else answers 404 there. */
 const ONLINE_ROUTES = new Set([
-  'GET /healthz', 'GET /readyz',
+  'GET /healthz', 'GET /readyz', 'GET /', 'GET /portal',
   'POST /v1/messages', 'POST /v1/responses', 'GET /v1/models', 'POST /v1/chat/completions',
   'GET /portal/', 'GET /portal/app.js', 'GET /portal/app.css',
   'GET /portal/api/status', 'GET /portal/api/requests', 'GET /portal/api/requests.csv',
