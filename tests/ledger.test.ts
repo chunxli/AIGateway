@@ -25,7 +25,7 @@ it('migrates repeatedly, records idempotently and scopes response affinity to it
     const thinking = { clientMode: 'adaptive', policy: 'gateway_drop_block' as const, recoveryEnabled: true, droppedThinking: 2, transformations: { 'thinking_dropped:prefix_binding_mismatch': 2 } };
     await ledger.record({ ...a, attemptId: randomUUID(), caller: 'carol', requestId: randomUUID(), thinking });
     expect((await ledger.list('carol'))[0]?.thinking).toEqual(thinking);
-    expect((await db.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(r => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect((await db.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(r => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     await ledger.bind('resp', 'alice', 'model', 'route');
     expect(await ledger.affinity('resp', 'alice')).toMatchObject({ model_id: 'model', route_key: 'route' });
     expect(await ledger.affinity('resp', 'bob')).toBeUndefined();
