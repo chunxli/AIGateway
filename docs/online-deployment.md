@@ -83,6 +83,8 @@ export PGPASSWORD=$(az account get-access-token --resource-type oss-rdbms --quer
 psql -d postgres -c "select * from pgaadauth_create_principal('<prefix>-id-runtime', false, false);"
 psql -d postgres -c 'ALTER DATABASE aigw OWNER TO "<prefix>-id-runtime";'
 psql -d postgres -c 'REVOKE CONNECT ON DATABASE aigw FROM PUBLIC;'
+# Databases created by Azure have their public schema owned by azure_pg_admin:
+psql -d aigw -c 'ALTER SCHEMA public OWNER TO "<prefix>-id-runtime";'
 ```
 
 The role name must equal the managed identity's name (template output `postgresRole`). As owner of
