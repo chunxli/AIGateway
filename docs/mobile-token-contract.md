@@ -57,6 +57,11 @@ Responses, including SSE streaming.
 | 403 `model_not_allowed` | The app may not use this model | Do not retry |
 | 429 `rate_limited` | Per-minute limit | Wait `retry-after` seconds |
 | 429 `daily_budget_exhausted` | Daily budget used up (resets 00:00 UTC) | Wait `retry-after` seconds or tell the user |
+| 403 `installation_blocked` | (Gateway-issued tokens) the installation was blocked by an administrator | Do not retry |
+
+Request bodies may be up to 16 MB, enough for several `input_image` data URLs in one Responses
+request. For stateless Responses deployments the Gateway sends `store: false` when the request does
+not set `store`, so the upstream keeps no copy of the response.
 
 ## Images, audio and video
 
@@ -79,6 +84,45 @@ Video generation is asynchronous: submit with `mode` `text-to-video`, `image-to-
 who submitted it. Input images and videos for fal.ai must be public HTTPS URLs.
 
 Image and audio calls can take much longer than chat to start; allow at least a few minutes.
+
+## Apps without a backend: tokens from the Gateway (Apple App Attest)
+
+An iOS app with no backend of its own can get Gateway tokens from the Gateway's **mobile token
+service**. Apple App Attest proves that a request comes from a genuine installation of the app;
+nothing personal is sent or stored. Each installation gets a random, stable `sub` (`install_…`).
+
+| Endpoint (no credentials) | Request | Response |
+| --- | --- | --- |
+| `POST /mobile/v1/app-attest/challenge` | `{}` | `{ "challenge": "<base64url, 32 bytes>", "expiresIn": 300 }` |
+| `POST /mobile/v1/app-attest/register` | `{ "keyId", "attestation", "challenge" }` | `{ "registered": true }` |
+| `POST /mobile/v1/token` | `{ "keyId", "assertion", "challenge" }` | `{ "token": "<JWT>", "expiresAt": "<ISO 8601>" }` |
+| `GET /mobile/v1/jwks.json` | | Public signing keys |
+
+- `keyId` is the base64 key identifier from `DCAppAttestService.generateKey`; `attestation` and
+  `assertion` are base64 of the objects Apple returns.
+- **Client data is the challenge string**: pass `SHA256(Data(challenge.utf8))` as `clientDataHash` to
+  `attestKey` and `generateAssertion`. (The 32 bytes the challenge encodes are accepted too.)
+- A challenge is single use and valid for 5 minutes; get a new one for every register or token call.
+- Register once per installation key (first launch, or after the key is lost), then request a token
+  whenever the current one is close to `expiresAt`. Tokens last 10 minutes by default.
+- Tokens: ES256, header `kid`; `iss` = `https://<gateway>/mobile/<appId>`, `aud` = `https://<gateway>`,
+  `sub`, `iat`, `exp`, `jti`, `client` (the mobile app ID). Signed in Azure Key Vault; keys are
+  rotated by publishing a new key at least 10 minutes before it is used.
+- **Environments:** App Store and TestFlight installs attest as production (`appattest`); Xcode
+  installs on a device as development (`appattestdevelop`). Each environment maps to its own Gateway
+  app (allowed models, limits); an environment that is not configured is refused. The simulator
+  cannot use App Attest, and there is no bypass.
+
+| Status | `error.type` | App behaviour |
+| --- | --- | --- |
+| 400 | `invalid_request` | Fix the request |
+| 401 | `attestation_invalid`, `assertion_invalid`, `challenge_invalid`, `environment_not_allowed` | Get a new challenge and retry once; on repeated `assertion_invalid`, generate a new key and register again |
+| 401 | `key_not_registered` | Register the key (attestation), then request a token |
+| 403 | `installation_blocked` | Do not retry |
+| 409 | `challenge_used` | Get a new challenge |
+| 409 | `key_already_registered` | The key is registered already: request a token |
+| 429 | `rate_limited` | Wait `retry-after` seconds (10 token requests per key per minute) |
+| 503 | `signing_unavailable` | Retry later |
 
 ## Recommended hardening in your backend
 

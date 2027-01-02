@@ -11,15 +11,21 @@ export type OnlineModel = {
   limits: { input: number | null; output: number | null };
   [field: string]: unknown;
 };
-export type AppLimits = { requestsPerMinute?: number; userRequestsPerMinute?: number; dailyTokens?: number; userDailyTokens?: number; dailyCostUsd?: number; userDailyCostUsd?: number };
+export type AppLimits = { requestsPerMinute?: number; userRequestsPerMinute?: number; dailyTokens?: number; userDailyTokens?: number; dailyCostUsd?: number; userDailyCostUsd?: number; dailyRequests?: number; userDailyRequests?: number };
 export type AppIssuer = {
-  kind: 'app' | 'entra'; appId: string; label?: string; allowedModels?: string[]; limits: AppLimits;
-  issuer?: string; jwksUri?: string; audience: string; algorithms?: ('ES256' | 'RS256')[]; maxTokenLifetimeSeconds?: number;
+  kind: 'app' | 'entra' | 'mobile'; appId: string; label?: string; allowedModels?: string[]; limits: AppLimits;
+  issuer?: string; jwksUri?: string; audience?: string; algorithms?: ('ES256' | 'RS256')[]; maxTokenLifetimeSeconds?: number;
   tenantId?: string; requiredRoles?: string[];
 };
-export type Section = 'connections' | 'models' | 'apps';
+/** A mobile app whose installations get tokens through Apple App Attest (src/mobile). */
+export type MobileAppSetting = {
+  id: string; label?: string; appIdentifier: string;
+  environments: { production?: { appId: string }; development?: { appId: string } };
+  keyVaultKeyId: string; tokenTtlSeconds?: number;
+};
+export type Section = 'connections' | 'models' | 'apps' | 'mobileApps';
 export type OnlineSettings = {
-  connections: OnlineConnection[]; models: OnlineModel[]; apps: AppIssuer[];
+  connections: OnlineConnection[]; models: OnlineModel[]; apps: AppIssuer[]; mobileApps: MobileAppSetting[];
   versions: Record<Section, number>;
   identity: { inferenceClientId: string };
 };

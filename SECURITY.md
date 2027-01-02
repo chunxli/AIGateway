@@ -21,6 +21,10 @@ There are two ways to run AI Gateway, with different security models.
   issuer's JWKS (ES256/RS256 only, issuer, audience, lifetime cap, subject), or Entra
   tokens with required app roles. Apps never embed a Gateway key; their backends issue
   short-lived tokens ([token contract](docs/mobile-token-contract.md)).
+- Apps without a backend get tokens from the Gateway's mobile token service only after
+  Apple App Attest (certificate chain to the pinned Apple root, single-use challenges,
+  strictly increasing assertion counters). Tokens are signed by a non-exportable Key Vault
+  key; installations can be blocked by key ID or sub.
 - Upstream and database access use user-assigned managed identities; there are no keys
   or passwords in the configuration.
 - Per-app model allow-lists, rate limits and daily budgets bound the damage of a leaked
@@ -30,7 +34,11 @@ There are two ways to run AI Gateway, with different security models.
   capture is off.
 - The Portal opens only for Container Apps built-in authentication principals with the
   `Gateway.Admin` app role (and, when configured, a listed object ID), on the exact public
-  origin. Enable the Portal only together with that authentication (the template does).
+  origin. Enable the Portal only together with that authentication (the template does; it
+  lets anonymous requests through, and the platform removes client-supplied principal
+  headers, so the Gateway authenticates every route itself).
+- Request and response bodies are never logged or stored online; ledger metadata is
+  deleted after 90 days by default.
   Administrators manage Foundry connections (IDs only, no secrets), models and apps;
   changes are validated, same-origin only and recorded in an audit log.
 - Not yet verified on Azure: see the checklist in the deployment guide.

@@ -9,11 +9,14 @@ const limitText = (l: AppLimits) => [
   l.requestsPerMinute && `应用 ${l.requestsPerMinute}/分`, l.userRequestsPerMinute && `每用户 ${l.userRequestsPerMinute}/分`,
   l.dailyTokens && `应用 ${fmt(l.dailyTokens)} tokens/日`, l.userDailyTokens && `每用户 ${fmt(l.userDailyTokens)} tokens/日`,
   l.dailyCostUsd && `应用 ${usd(l.dailyCostUsd)}/日`, l.userDailyCostUsd && `每用户 ${usd(l.userDailyCostUsd)}/日`,
+  l.dailyRequests && `应用 ${fmt(l.dailyRequests)} 次/日`, l.userDailyRequests && `每用户 ${fmt(l.userDailyRequests)} 次/日`,
 ].filter(Boolean).join(' · ') || '不限';
 const limitFields: [keyof AppLimits, string][] = [
   ['requestsPerMinute', '应用每分钟请求'], ['userRequestsPerMinute', '每用户每分钟请求'], ['dailyTokens', '应用每日 tokens'],
   ['userDailyTokens', '每用户每日 tokens'], ['dailyCostUsd', '应用每日费用 (USD)'], ['userDailyCostUsd', '每用户每日费用 (USD)'],
+  ['dailyRequests', '应用每日请求'], ['userDailyRequests', '每用户每日请求'],
 ];
+const kindText = { app: '应用令牌', entra: 'Entra', mobile: 'App Attest（本 Gateway 签发）' } as const;
 
 /** Online only: trusted issuers (apps and Entra callers), their limits and today's usage. Edited by the administrator. */
 export function Apps({ ctx }: { ctx: Ctx }) {
@@ -35,8 +38,8 @@ export function Apps({ ctx }: { ctx: Ctx }) {
       <tbody>{apps.map(a => {
         const today = usage.find(u => u.appId === a.appId)?.today ?? { requests: 0, tokens: 0, costUsd: 0, users: 0 };
         return <tr key={a.appId}>
-          <td><strong className="cell-title">{a.label ?? a.appId}</strong><small>{a.appId} · {a.kind === 'app' ? '应用令牌' : 'Entra'}</small></td>
-          <td><span className="mono">{a.kind === 'app' ? a.issuer : `Entra ${a.tenantId}`}</span><small>aud {a.audience}{a.requiredRoles?.length ? ` · 角色 ${a.requiredRoles.join(', ')}` : ''}</small></td>
+          <td><strong className="cell-title">{a.label ?? a.appId}</strong><small>{a.appId} · {kindText[a.kind]}</small></td>
+          <td><span className="mono">{a.kind === 'app' ? a.issuer : a.kind === 'mobile' ? `${location.origin}/mobile/${a.appId}` : `Entra ${a.tenantId}`}</span><small>aud {a.kind === 'mobile' ? location.origin : a.audience}{a.requiredRoles?.length ? ` · 角色 ${a.requiredRoles.join(', ')}` : ''}</small></td>
           <td>{a.allowedModels ? a.allowedModels.join(', ') : '全部'}</td>
           <td><small>{limitText(a.limits)}</small></td>
           <td className="num">{fmt(today.requests)}</td><td className="num">{fmt(today.tokens)}</td><td className="num">{usd(Math.round(today.costUsd * 1e4) / 1e4)}</td><td className="num">{fmt(today.users)}</td>
@@ -58,23 +61,25 @@ function AppEditor({ initial, isNew, models, taken, onCancel, onSave }: { initia
   const positive = (v: string) => v.trim() === '' || Number(v) > 0;
   const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const idOk = /^[a-z0-9][a-z0-9-]{0,39}$/.test(a.appId) && a.appId !== 'admin' && (!isNew || !taken.includes(a.appId));
-  const issuerOk = a.kind === 'app' ? /^https?:\/\//.test(a.issuer ?? '') && /^https:\/\//.test(a.jwksUri ?? '') : guid.test(a.tenantId ?? '');
-  const ok = idOk && issuerOk && a.audience.trim() !== '' && Object.values(limits).every(positive);
+  const issuerOk = a.kind === 'mobile' || (a.kind === 'app' ? /^https?:\/\//.test(a.issuer ?? '') && /^https:\/\//.test(a.jwksUri ?? '') : guid.test(a.tenantId ?? ''));
+  const ok = idOk && issuerOk && (a.kind === 'mobile' || (a.audience ?? '').trim() !== '') && Object.values(limits).every(positive);
   function build(): AppIssuer {
     const lim: AppLimits = {};
     for (const [k] of limitFields) { const v = optionalNumber(limits[k] ?? ''); if (v !== undefined) lim[k] = v; }
-    const common = { appId: a.appId, ...(a.label?.trim() ? { label: a.label.trim() } : {}), audience: a.audience.trim(), limits: lim, ...(a.allowedModels ? { allowedModels: a.allowedModels } : {}), ...(a.maxTokenLifetimeSeconds ? { maxTokenLifetimeSeconds: a.maxTokenLifetimeSeconds } : {}) };
+    const base = { appId: a.appId, ...(a.label?.trim() ? { label: a.label.trim() } : {}), limits: lim, ...(a.allowedModels ? { allowedModels: a.allowedModels } : {}) };
+    if (a.kind === 'mobile') return { kind: 'mobile', ...base };
+    const common = { ...base, audience: (a.audience ?? '').trim(), ...(a.maxTokenLifetimeSeconds ? { maxTokenLifetimeSeconds: a.maxTokenLifetimeSeconds } : {}) };
     return a.kind === 'app'
       ? { kind: 'app', ...common, issuer: a.issuer!.trim(), jwksUri: a.jwksUri!.trim(), algorithms: a.algorithms?.length ? a.algorithms : ['ES256', 'RS256'] }
       : { kind: 'entra', ...common, tenantId: a.tenantId!, requiredRoles: roles.split(',').map(r => r.trim()).filter(Boolean) };
   }
   return <Dialog title={isNew ? '添加接入方' : `编辑 ${initial.label ?? initial.appId}`} onClose={onCancel} wide>
     <div className="form-grid">
-      <label>类型<select value={a.kind} disabled={!isNew} onChange={e => set({ kind: e.target.value as AppIssuer['kind'], maxTokenLifetimeSeconds: e.target.value === 'app' ? 900 : 86_400 })}><option value="app">应用令牌（自有后端签发）</option><option value="entra">Entra（工作负载 / 托管标识）</option></select></label>
+      <label>类型<select value={a.kind} disabled={!isNew} onChange={e => set({ kind: e.target.value as AppIssuer['kind'], maxTokenLifetimeSeconds: e.target.value === 'app' ? 900 : 86_400 })}><option value="app">应用令牌（自有后端签发）</option><option value="entra">Entra（工作负载 / 托管标识）</option><option value="mobile">App Attest（本 Gateway 签发，见「移动 App」）</option></select></label>
       <label>应用 ID<input className={idOk || !a.appId ? '' : 'invalid'} value={a.appId} disabled={!isNew} onChange={e => set({ appId: e.target.value.trim() })} placeholder="chat-app" /></label>
       <label>名称<input value={a.label ?? ''} onChange={e => set({ label: e.target.value })} /></label>
-      <label>Audience<input value={a.audience} onChange={e => set({ audience: e.target.value })} placeholder={a.kind === 'app' ? 'https://aigw.example.com' : 'Gateway 应用注册的 client ID'} /></label>
-      {a.kind === 'app' ? <>
+      {a.kind !== 'mobile' && <label>Audience<input value={a.audience ?? ''} onChange={e => set({ audience: e.target.value })} placeholder={a.kind === 'app' ? 'https://aigw.example.com' : 'Gateway 应用注册的 client ID'} /></label>}
+      {a.kind === 'mobile' ? <p className="muted">令牌由本 Gateway 的移动令牌服务签发：iss {location.origin}/mobile/{a.appId || '<应用 ID>'}，aud {location.origin}。在「移动 App」页把 App 的环境指向这个应用 ID。</p> : a.kind === 'app' ? <>
         <label>Issuer<input value={a.issuer ?? ''} onChange={e => set({ issuer: e.target.value })} placeholder="https://auth.example.com" /></label>
         <label>JWKS 地址 (https)<input value={a.jwksUri ?? ''} onChange={e => set({ jwksUri: e.target.value })} /></label>
         <label>算法<select value={(a.algorithms ?? []).join(',')} onChange={e => set({ algorithms: e.target.value.split(',') as AppIssuer['algorithms'] })}><option value="ES256">ES256</option><option value="RS256">RS256</option><option value="ES256,RS256">ES256 或 RS256</option></select></label>

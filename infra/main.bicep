@@ -115,7 +115,8 @@ module foundryRoles 'modules/foundry-role.bicep' = [for account in foundryAccoun
   }
 }]
 
-// Reserved for future non-Foundry provider keys, read by a managed identity; empty for now.
+// Holds the mobile token service's signing key (non-exportable EC P-256, created once with
+// `az keyvault key create`, see docs/online-deployment.md), used by the inference identity.
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: '${namePrefix}-kv-${take(suffix, 8)}'
   location: location
@@ -126,6 +127,17 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableSoftDelete: true
     softDeleteRetentionInDays: 30
     enablePurgeProtection: true
+  }
+}
+
+// Key Vault Crypto User: sign with and read public keys; private keys cannot be exported.
+resource vaultCrypto 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(vault.id, inferenceIdentity.id, 'kv-crypto-user')
+  scope: vault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '12338af0-0e69-4776-bea7-57ae8d297424')
+    principalId: inferenceIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
@@ -240,18 +252,17 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
   dependsOn: [acrPull, postgresAdmin]
 }
 
-// Portal sign-in (Entra). The API and the probes are excluded: callers there present their own
-// bearer tokens, verified by the Gateway against its trusted issuers.
+// Portal sign-in (Entra) through the platform's built-in authentication.
 resource auth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = if (deployApp) {
   parent: app
   name: 'current'
   properties: {
     platform: { enabled: true }
-    globalValidation: {
-      unauthenticatedClientAction: 'RedirectToLoginPage'
-      redirectToProvider: 'azureactivedirectory'
-      excludedPaths: ['/v1/messages', '/v1/responses', '/v1/models', '/v1/chat/completions', '/healthz', '/readyz']
-    }
+    // Anonymous requests pass through; the platform still strips client-supplied principal headers.
+    // The Gateway authenticates every route itself: administrators by the platform principal,
+    // API callers by bearer tokens, the mobile token service by App Attest. The Portal sends the
+    // browser to /.auth/login/aad when the Gateway answers 401.
+    globalValidation: { unauthenticatedClientAction: 'AllowAnonymous' }
     identityProviders: {
       azureActiveDirectory: {
         enabled: true

@@ -51,12 +51,16 @@ export function describeError(e: unknown) { return e instanceof Error ? e.messag
  * pasted local key and sends no Authorization header.
  */
 export const SESSION = 'platform-session';
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
 export const authHeaders = (token: string): Record<string, string> => token === SESSION ? {} : { authorization: `Bearer ${token}` };
 export async function api<T>(url: string, token: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, headers: { ...authHeaders(token), ...(init?.body ? { 'content-type': 'application/json' } : {}), ...init?.headers }, cache: 'no-store', credentials: 'same-origin' });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
-    throw new Error(data?.error?.message ?? `请求失败 (${res.status})`);
+    throw new ApiError(data?.error?.message ?? `请求失败 (${res.status})`, res.status);
   }
   return res.json() as Promise<T>;
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Icon, useTheme, type IconName } from './ui';
-import { api, describeError, post, SESSION, type Attempt, type CostAlert, type Ctx, type Status, type UpstreamIdentity } from './lib';
+import { api, ApiError, describeError, post, SESSION, type Attempt, type CostAlert, type Ctx, type Status, type UpstreamIdentity } from './lib';
 import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Requests } from './pages/Requests';
@@ -16,6 +16,7 @@ import { CostAlertDialog, Costs, type CostState } from './pages/Costs';
 import { Apps } from './pages/Apps';
 import { OnlineFoundry } from './pages/OnlineFoundry';
 import { OnlineAudit } from './pages/OnlineAudit';
+import { MobileApps } from './pages/MobileApps';
 import './style.css';
 
 const pages = {
@@ -32,6 +33,7 @@ const pages = {
   limits: { title: '额度设置', icon: 'limits', render: Limits },
   data: { title: '数据管理', icon: 'data', render: DataManagement },
   apps: { title: '接入方', icon: 'plug', render: Apps },
+  mobile: { title: '移动 App', icon: 'key', render: MobileApps },
   foundry: { title: 'Foundry 连接', icon: 'inventory', render: OnlineFoundry },
   audit: { title: '审计日志', icon: 'requests', render: OnlineAudit },
 } satisfies Record<string, { title: string; icon: IconName; render: (p: { ctx: Ctx }) => React.ReactNode }>;
@@ -44,7 +46,7 @@ const navGroups: { label: string; items: Section[] }[] = [
 ];
 // Online: a read-only view of a shared deployment; local-only tools and settings are not offered.
 const onlineNavGroups: { label: string; items: Section[] }[] = [
-  { label: '工作区', items: ['overview', 'apps', 'foundry', 'audit'] },
+  { label: '工作区', items: ['overview', 'apps', 'mobile', 'foundry', 'audit'] },
   { label: '观测', items: ['requests', 'usage', 'performance'] },
   { label: '工具', items: ['playground'] },
 ];
@@ -65,7 +67,12 @@ function App() {
     let active = true;
     void api<Status>('/portal/api/status', SESSION).then(s => {
       if (active && s.auth === 'entra') { setStatus(s); setToken(SESSION); }
-    }).catch(() => { /* local Gateway: the key login below applies */ });
+    }).catch(e => {
+      // Online, the platform lets anonymous requests through and the Gateway answers 401 until
+      // the administrator signs in; the local Gateway (loopback) uses the key login below.
+      const local = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+      if (active && !local && e instanceof ApiError && e.status === 401) window.location.href = '/.auth/login/aad?post_login_redirect_uri=/portal/';
+    });
     return () => { active = false; };
   }, []);
   // Poll only while the browser Entra login is pending, so the page updates when it completes.

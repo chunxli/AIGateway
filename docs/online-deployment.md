@@ -8,9 +8,13 @@ local Gateway (native Messages and Responses, streaming, usage and cost observat
   - `app`: a mobile or web app whose backend signs short-lived user tokens
     (see [mobile token contract](mobile-token-contract.md));
   - `entra`: Entra ID tokens for server workloads, including their managed identities, with required
-    app roles.
-- **Limits:** per app allowed models, requests per minute (per app and per user) and daily token/USD
-  budgets (per app and per user).
+    app roles;
+  - `mobile`: apps without a backend, whose installations prove themselves with Apple App Attest and
+    get tokens from the Gateway's own mobile token service (see [below](#mobile-token-service-apple-app-attest)).
+- **Limits:** per app allowed models, requests per minute (per app and per user) and daily
+  request/token/USD budgets (per app and per user).
+- **Privacy:** request and response bodies are never logged or stored online; ledger metadata is
+  deleted after `retention.ledgerDays` (default 90).
 - **Ledger:** Azure Database for PostgreSQL flexible server, Entra authentication only.
 - **Portal:** read-only administration behind Container Apps built-in authentication (Entra), for
   users with the `Gateway.Admin` app role.
@@ -29,7 +33,7 @@ Nothing in this repository deploys to Azure. The steps below create billable res
 | Container Apps environment + Log Analytics | Runtime and logs (stdout, metadata only) |
 | Container App `<prefix>-gateway` | External HTTPS ingress, port 8080, probes `/healthz` and `/readyz`, built-in authentication |
 | PostgreSQL flexible server 16 (B1ms) | Ledger and daily usage counters; password login disabled |
-| Key Vault (RBAC) | Reserved for future non-Foundry provider keys; empty |
+| Key Vault (RBAC, purge protection) | The mobile token service's signing key; the inference UAMI has `Key Vault Crypto User` (sign, read public keys; no export) |
 
 The Gateway configuration is assembled by the template from `gatewaySettings` (issuers, models,
 portal) plus derived values: the public origin, both identities' client IDs and a database URL that
@@ -63,7 +67,8 @@ az ad sp update --id <portal appId> --set appRoleAssignmentRequired=true
   - **Sync**, then **加入 Gateway** on a deployment: the model is served immediately.
   - Set input/output limits and capabilities in the model list; delete models there too.
   - A connection still used by a model cannot be deleted.
-- **接入方**: add or edit app-token issuers (mobile backends) and Entra callers, with allowed models and limits.
+- **接入方**: add or edit app-token issuers (mobile backends), Entra callers and App Attest apps, with allowed models and limits.
+- **移动 App**: App Attest apps (App ID, environments, signing key) and their installations; block or unblock an installation by key ID or sub.
 - **审计日志**: who changed what.
 
 ## 1. Entra app registration (once)
@@ -226,8 +231,12 @@ These could not be checked without Azure; confirm them once:
 - [ ] **Long streams:** stream a response that runs longer than 5 minutes through the ingress. If
       Container Apps ends it early, the Gateway's idle timeout is not the cause (it resets on every
       chunk); lower `maxDurationMs` to match, or review the environment's ingress timeout settings.
-- [ ] `<gatewayUrl>/portal/` redirects to the Entra sign-in and then opens for a `Gateway.Admin`
+- [ ] `<gatewayUrl>/portal/` sends the browser to the Entra sign-in and then opens for a `Gateway.Admin`
       user; a user without the role gets 403.
+- [ ] A request to `/portal/api/online/settings` with a forged `x-ms-client-principal` header and no
+      sign-in gets 401 (the platform removes the header).
+- [ ] `POST /mobile/v1/app-attest/challenge` answers a challenge and `GET /mobile/v1/jwks.json` lists
+      the Key Vault key.
 - [ ] Logs in Log Analytics (`ContainerAppConsoleLogs_CL`) contain no prompts, tokens or headers.
 
 ## Operations
@@ -252,6 +261,44 @@ These could not be checked without Azure; confirm them once:
   added). Media calls are in the ledger with token usage when the API reports it (images,
   transcription); there are no prices for media yet, so daily cost budgets do not count them, while
   daily token budgets and per-minute limits do.
+
+## Mobile token service (Apple App Attest)
+
+For apps without a backend. Built-in authentication lets anonymous requests through
+(`AllowAnonymous`); the Gateway authenticates every route itself and the platform still removes any
+client-supplied `x-ms-client-principal` header.
+
+1. Create the signing key once (non-exportable EC P-256, sign and verify only). Your account needs
+   `Key Vault Crypto Officer` on the vault for this step:
+
+   ```powershell
+   az keyvault key create --vault-name <vault> --name mobile-jwt-signing --kty EC --curve P-256 --ops sign verify
+   ```
+
+   To rotate, run `az keyvault key rotate` (or create a new version): the Gateway publishes every
+   enabled version and starts signing with a new one after 10 minutes. Disable old versions once
+   their tokens have expired (15 minutes).
+2. In the Portal, **接入方**: add an app of type App Attest for production (for example
+   `medical-collection-ios`) and, if needed, one for development (`medical-collection-ios-dev`),
+   with allowed models and limits (for example 6 requests per user per minute, 30 per user per day,
+   and an app-wide daily USD budget).
+3. **移动 App**: add the app with its `<Team ID>.<bundle ID>`, the key URL
+   `https://<vault>.vault.azure.net/keys/mobile-jwt-signing` and which app each environment uses.
+4. Give the app developers the endpoints and token claims in the
+   [token contract](mobile-token-contract.md#apps-without-a-backend-tokens-from-the-gateway-apple-app-attest).
+
+Rate limits per replica: 30 challenges per IP per minute, 10 registrations per IP and 5 per key,
+60 token requests per IP and 10 per key. Challenges are stored only as hashes and purged after an
+hour; installation records contain the public key, the counter, Apple's receipt and the random
+`sub`. Tokens of a blocked installation stop working within a minute.
+
+## Data retention
+
+Online, request bodies are not captured and logs contain only codes, IDs and timings. The ledger
+keeps request metadata (time, caller `appId:sub`, model, tokens, status, latency) for
+`retention.ledgerDays` days (default 90, in the deployment configuration); daily usage counters for
+35 days. The purge runs on every replica every 6 hours (the deletes are idempotent). Administrator
+audit entries and App Attest installation records are kept.
 
 ## Adding another model provider
 
