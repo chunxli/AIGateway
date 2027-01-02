@@ -48,6 +48,13 @@ export function mediaUsage(body: unknown): Usage {
   const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
   return { input: n(u.input_tokens) ?? n(u.prompt_tokens), output: n(u.output_tokens) ?? n(u.completion_tokens), cachedInput: n(object(u.input_tokens_details).cached_tokens), cacheCreation: null, reasoning: null };
 }
+/** API version for Foundry's deployment-scoped OpenAI paths (used for transcription). */
+export const DEPLOYMENT_API_VERSION = '2025-04-01-preview';
+/** The upstream URL: deployment-scoped paths take an api-version; v1 paths do not. */
+export function mediaUrl(endpoint: string, op: string): string {
+  const url = `${endpoint}${op}`;
+  return /\/openai\/deployments\//.test(endpoint) ? `${url}?api-version=${DEPLOYMENT_API_VERSION}` : url;
+}
 const safeId = (v: string | null) => v && /^[A-Za-z0-9._:-]{1,128}$/.test(v) ? v : null;
 
 export function registerMediaRoutes(ctx: MediaContext): void {
@@ -237,7 +244,7 @@ async function forward(ctx: MediaContext, request: FastifyRequest, reply: Fastif
     let body: string | FormData;
     if (json) { body = JSON.stringify({ ...json, model: model.deployment }); headers['content-type'] = 'application/json'; }
     else { form!.set('model', model.deployment); body = form!; } // fetch writes the multipart boundary
-    const upstream = await fetch(`${target.url}${spec.op}`, { method: 'POST', headers, body, signal, redirect: 'error' });
+    const upstream = await fetch(mediaUrl(target.url, spec.op), { method: 'POST', headers, body, signal, redirect: 'error' });
     httpStatus = upstream.status;
     upstreamRequestId = safeId(upstream.headers.get('apim-request-id') ?? upstream.headers.get('x-request-id'));
     reply.header('x-gateway-request-id', requestId).header('x-gateway-attempt-id', attemptId);

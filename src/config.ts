@@ -15,7 +15,9 @@ export function endpointMatchesProtocol(pathname: string, protocol: string): boo
   switch (protocol) {
     case 'images': return pathname.endsWith('/v1/images');
     case 'speech': return pathname.endsWith('/v1/audio/speech');
-    case 'transcription': return pathname.endsWith('/v1/audio/transcriptions');
+    // Foundry serves transcription deployments on the deployment-scoped path (the v1 path answers
+    // DeploymentNotFound for them); the v1 form is accepted for other providers.
+    case 'transcription': return pathname.endsWith('/v1/audio/transcriptions') || /\/openai\/deployments\/[^/]+\/audio\/transcriptions$/.test(pathname);
     case 'video': return pathname.startsWith('/providers/falai/');
     default: return pathname.endsWith(`/v1/${protocol}`);
   }

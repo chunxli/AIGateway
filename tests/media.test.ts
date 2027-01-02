@@ -33,7 +33,7 @@ async function setup(allowedModels?: string[]) {
       { ...base, endpoint: `${mock.baseUrl}/v1/responses` },
       media('gpt-image-2', 'images', '/openai/v1/images'),
       media('tts', 'speech', '/openai/v1/audio/speech'),
-      media('stt', 'transcription', '/openai/v1/audio/transcriptions'),
+      media('stt', 'transcription', '/openai/deployments/stt-deployment/audio/transcriptions'),
       { ...media('kling', 'video', '/providers/falai/kling/v3/pro'), baseModel: 'Fal-Kling-V3-Pro', scope: 'https://cognitiveservices.azure.com/.default' },
       { ...media('ltx', 'video', '/providers/falai/lightricks/ltx-2.5'), baseModel: 'Fal-LTX-2.5-Pro', routeSuffix: '/pro', scope: 'https://cognitiveservices.azure.com/.default' },
     ],
@@ -106,7 +106,7 @@ describe('media APIs', () => {
       const r = await app.inject({ method: 'POST', url: '/v1/audio/transcriptions', headers: { ...auth, 'content-type': type }, payload });
       expect(r.statusCode).toBe(200);
       expect(r.json().text).toBe('mock transcript');
-      expect(seen[0]).toMatchObject({ path: '/openai/v1/audio/transcriptions', body: { model: 'stt-deployment', fileBytes: audio.length, fileSha: sha(audio), fileName: 'clip.mp3' } });
+      expect(seen[0]).toMatchObject({ path: '/openai/deployments/stt-deployment/audio/transcriptions?api-version=2025-04-01-preview', body: { model: 'stt-deployment', fileBytes: audio.length, fileSha: sha(audio), fileName: 'clip.mp3' } });
       await new Promise(resolve => setTimeout(resolve, 50));
       expect((await ledger.list('chat-app:user-1'))[0]).toMatchObject({ model_id: 'stt', protocol: 'transcription', usage: { input: 40, output: 3 } });
     });

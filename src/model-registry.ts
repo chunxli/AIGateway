@@ -51,7 +51,7 @@ export function deriveModel(inventory: Pick<InventoryService, 'account'>, p: z.i
   const fal = protocol === 'video' ? falRoute(baseModel) : undefined;
   if (protocol === 'video' && !fal) throw new GatewayError(400, 'unknown_fal_model', `No Foundry route is known for the fal.ai model "${baseModel}"; add it to src/fal-models.ts.`);
   const host = classic ? `https://${account.subdomain}.openai.azure.com` : `https://${account.subdomain}.services.ai.azure.com`;
-  const path = { messages: '/anthropic/v1/messages', responses: '/openai/v1/responses', images: '/openai/v1/images', speech: '/openai/v1/audio/speech', transcription: '/openai/v1/audio/transcriptions', video: `/providers/falai/${fal?.root}` }[protocol];
+  const path = { messages: '/anthropic/v1/messages', responses: '/openai/v1/responses', images: '/openai/v1/images', speech: '/openai/v1/audio/speech', transcription: `/openai/deployments/${encodeURIComponent(d.name)}/audio/transcriptions`, video: `/providers/falai/${fal?.root}` }[protocol];
   const chat = isChatProtocol(protocol);
   return modelSchema.parse({
     id, baseModel, version: d.version, protocol, resource: account.name, deployment: d.name,

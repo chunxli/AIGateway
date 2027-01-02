@@ -60,13 +60,14 @@ export async function startMock(options: MockOptions = {}) {
       res.end(JSON.stringify({ created: 1, data: [{ b64_json: 'aW1hZ2U=' }], usage: { input_tokens: 12, output_tokens: 272, total_tokens: 284 } }));
       return;
     }
-    if (req.url?.endsWith('/audio/transcriptions') || req.url?.endsWith('/images/edits')) {
+    const pathname = new URL(req.url ?? '/', 'http://mock.invalid').pathname;
+    if (pathname.endsWith('/audio/transcriptions') || pathname.endsWith('/images/edits')) {
       const form = await new Request('http://mock.invalid/', { method: 'POST', headers: { 'content-type': String(req.headers['content-type']) }, body: new Uint8Array(raw) }).formData();
       const file = form.get('file') ?? form.get('image');
       const bytes = file instanceof Blob ? Buffer.from(await file.arrayBuffer()) : Buffer.alloc(0);
-      options.onRequest?.(req.url, { model: form.get('model'), fileBytes: bytes.length, fileSha: createHash('sha256').update(bytes).digest('hex'), fileName: file instanceof File ? file.name : null }, req.headers);
+      options.onRequest?.(req.url ?? '', { model: form.get('model'), fileBytes: bytes.length, fileSha: createHash('sha256').update(bytes).digest('hex'), fileName: file instanceof File ? file.name : null }, req.headers);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(req.url.endsWith('/images/edits') ? { created: 1, data: [{ b64_json: 'ZWRpdA==' }], usage: { input_tokens: 300, output_tokens: 272 } } : { text: 'mock transcript', usage: { type: 'tokens', input_tokens: 40, output_tokens: 3 } }));
+      res.end(JSON.stringify(pathname.endsWith('/images/edits') ? { created: 1, data: [{ b64_json: 'ZWRpdA==' }], usage: { input_tokens: 300, output_tokens: 272 } } : { text: 'mock transcript', usage: { type: 'tokens', input_tokens: 40, output_tokens: 3 } }));
       return;
     }
     const body = object(JSON.parse(raw.toString('utf8')));

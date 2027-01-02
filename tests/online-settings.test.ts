@@ -100,7 +100,7 @@ describe('media models derived from deployment capabilities', () => {
     const get = (d: string) => deriveModel(i, { accountId: 'acct', deployment: d }, []);
     expect(get('gpt-image-2')).toMatchObject({ protocol: 'images', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/images', capabilities: { tools: false } });
     expect(get('gpt-4o-mini-tts')).toMatchObject({ protocol: 'speech', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/audio/speech' });
-    expect(get('gpt-transcribe')).toMatchObject({ protocol: 'transcription', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/audio/transcriptions' });
+    expect(get('gpt-transcribe')).toMatchObject({ protocol: 'transcription', endpoint: 'https://media-sub.services.ai.azure.com/openai/deployments/gpt-transcribe/audio/transcriptions' });
     expect(get('Fal-Kling-V3-Pro')).toMatchObject({ protocol: 'video', endpoint: 'https://media-sub.services.ai.azure.com/providers/falai/kling/v3/pro', scope: AZURE_OPENAI_SCOPE });
     expect(get('Fal-Kling-V3-Pro').routeSuffix).toBeUndefined();
     expect(get('Fal-LTX-2.5-Pro')).toMatchObject({ endpoint: 'https://media-sub.services.ai.azure.com/providers/falai/lightricks/ltx-2.5', routeSuffix: '/pro' });
