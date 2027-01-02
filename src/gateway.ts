@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { supportsThinkingBinding, type Config, type Model } from './config.ts';
-import { type Ledger, type Attempt, type ListOptions, type RateLimit, MAX_LIST, routeKey } from './db/ledger.ts';
+import { type Database, type Ledger, type Attempt, type ListOptions, type RateLimit, MAX_LIST, routeKey } from './db/ledger.ts';
 import type { LedgerSpool } from './db/spool.ts';
 import { toCsv, type LedgerMaintenance } from './db/maintenance.ts';
 import { BenchmarkRunner } from './benchmark.ts';
@@ -108,6 +108,8 @@ export interface GatewayOptions {
   policy?: UsagePolicy;
   /** Online: image, speech, transcription and video APIs (src/media.ts). */
   media?: boolean;
+  /** Database for video job ownership; video routes need it. */
+  mediaDb?: Database;
   /** Online: trusted issuers with their limits and today's usage, for the Portal's read-only view. */
   onlineApps?: () => Promise<unknown[]>;
 }
@@ -671,7 +673,7 @@ export function createGateway(options: GatewayOptions) {
     writes.add(write);
   }
 
-  if (options.media) registerMediaRoutes({ app, config, adapters, callerOf, ...(options.policy ? { policy: options.policy } : {}), persist: attempt => persistAttempt(attempt), timeoutMs: config.timeoutMs, maxDurationMs: config.maxDurationMs });
+  if (options.media) registerMediaRoutes({ app, config, adapters, callerOf, ...(options.policy ? { policy: options.policy } : {}), persist: attempt => persistAttempt(attempt), timeoutMs: config.timeoutMs, maxDurationMs: config.maxDurationMs, ...(options.mediaDb ? { db: options.mediaDb } : {}) });
 
   for (const protocol of ['messages', 'responses'] as const) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {

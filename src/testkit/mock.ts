@@ -5,6 +5,8 @@ import { object } from '../observation.ts';
 
 /** Deterministic "audio" returned by the mock speech API. */
 export const MOCK_AUDIO = Buffer.from(Array.from({ length: 4096 }, (_, i) => i % 251));
+/** Deterministic "video" returned by the mock fal.ai download. */
+export const MOCK_VIDEO = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 13) % 256));
 export interface MockOptions {
   port?: number; chunkSize?: number; delayMs?: number;
   scenario?: 'normal' | 'truncated' | 'timeout' | 'binding' | 'binding-recovery' | 'missing-usage' | 'duplicate' | 'rate-limit' | 'failed' | 'malformed' | 'cut';
@@ -13,10 +15,36 @@ export interface MockOptions {
   onRequest?: (path: string, body: Record<string, unknown>, headers: Record<string, unknown>) => void;
 }
 export async function startMock(options: MockOptions = {}) {
+  const falPolls = new Map<string, number>();
+  let falJobs = 0;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const raw = Buffer.concat(chunks);
+    // fal.ai video on Foundry: submit, status (in progress once, then completed), result, download.
+    if (req.url?.includes('/providers/falai/') || req.url?.startsWith('/videos/')) {
+      const url = req.url;
+      const json = (v: unknown) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
+      if (url.startsWith('/videos/')) {
+        options.onRequest?.(url, {}, req.headers);
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': String(MOCK_VIDEO.length) });
+        res.end(MOCK_VIDEO);
+        return;
+      }
+      const status = /\/requests\/([^/]+)\/status$/.exec(url);
+      if (status) {
+        const seen = (falPolls.get(status[1]!) ?? 0) + 1;
+        falPolls.set(status[1]!, seen);
+        json({ status: seen < 2 ? 'IN_PROGRESS' : 'COMPLETED', ...(seen < 2 ? { queue_position: 0 } : {}) });
+        return;
+      }
+      const result = /\/requests\/([^/]+)$/.exec(url);
+      if (result) { json({ video: { url: `http://${req.headers.host}/videos/${result[1]}.mp4`, content_type: 'video/mp4', file_name: 'out.mp4', file_size: MOCK_VIDEO.length } }); return; }
+      const submitted = object(JSON.parse(raw.toString('utf8') || '{}'));
+      options.onRequest?.(url, submitted, req.headers);
+      json({ request_id: `req-${++falJobs}`, status: 'IN_QUEUE' });
+      return;
+    }
     // Media APIs (online Gateway): images, speech, multipart transcription and edits.
     if (req.url?.endsWith('/images/generations') || req.url?.endsWith('/audio/speech')) {
       const media = object(JSON.parse(raw.toString('utf8')));

@@ -276,7 +276,7 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
   const app = createGateway({
     config, ledger: deps.ledger, authenticator: issuers,
     authorization: async (model: Model, signal: AbortSignal) => `Bearer ${await connectionToken(model.connection, model.scope, signal)}`,
-    media: true,
+    media: true, mediaDb: deps.db,
     network: { kind: 'online', publicOrigin: online.publicOrigin, routes: [...ADMIN_ROUTES, ...MEDIA_ROUTES], ...(admin ? { portalAuthenticator: admin } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),

@@ -28,7 +28,7 @@ export interface ThinkingRecord {
   droppedThinking: number | null;
   transformations: Record<string, number> | null;
 }
-const migrations = ['001-initial.sql', '002-thinking.sql', '003-performance-billing.sql', '004-inventory-benchmark.sql', '005-request-captures.sql', '006-online.sql', '007-online-settings.sql'];
+const migrations = ['001-initial.sql', '002-thinking.sql', '003-performance-billing.sql', '004-inventory-benchmark.sql', '005-request-captures.sql', '006-online.sql', '007-online-settings.sql', '008-video-jobs.sql'];
 export interface ListOptions {
   limit?: number; offset?: number; since?: Date; model?: string; status?: 'ok' | 'error'; purpose?: Attempt['purpose'];
   /** Online administrators: records of every caller, optionally one app's ("<appId>:" callers). */
