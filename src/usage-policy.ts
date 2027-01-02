@@ -14,7 +14,13 @@ export interface UsagePolicy {
 
 const day = (now: number) => new Date(now).toISOString().slice(0, 10);
 const secondsToMidnightUtc = (now: number) => { const d = new Date(now); return Math.max(1, Math.ceil((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - now) / 1000)); };
-const tokensOf = (u: Usage) => (u.input ?? 0) + (u.output ?? 0) + (u.cacheCreation ?? 0) + (u.cachedInput ?? 0);
+/**
+ * Tokens processed by one attempt. Messages report cache reads and writes apart from input;
+ * Responses (and the OpenAI media APIs) report them as parts of input, so adding them would count
+ * those tokens twice.
+ */
+export const tokensOf = (u: Usage, model: Pick<Model, 'protocol'>) =>
+  (u.input ?? 0) + (u.output ?? 0) + (model.protocol === 'messages' ? (u.cacheCreation ?? 0) + (u.cachedInput ?? 0) : 0);
 
 /** Requests per minute as a token bucket: bursts up to the limit, refilled continuously. */
 export class Buckets {
@@ -78,10 +84,10 @@ export class AppUsagePolicy implements UsagePolicy {
       throw new GatewayError(429, 'daily_budget_exhausted', 'The daily usage budget is used up; it resets at 00:00 UTC', { retryAfter: secondsToMidnightUtc(now) });
   }
 
-  settle(caller: string, _model: Model, usage: Usage, costUsd: number | null): void {
+  settle(caller: string, model: Model, usage: Usage, costUsd: number | null): void {
     const who = parseCaller(caller);
     if (!who || !this.issuers.app(who.appId) || !this.db) return;
-    const tokens = tokensOf(usage), cost = costUsd ?? 0, today = day(this.now());
+    const tokens = tokensOf(usage, model), cost = costUsd ?? 0, today = day(this.now());
     const sql = `INSERT INTO usage_counters (day, app_id, subject, requests, tokens, cost_usd) VALUES ($1, $2, $3, 1, $4, $5)
       ON CONFLICT (day, app_id, subject) DO UPDATE SET requests = usage_counters.requests + 1, tokens = usage_counters.tokens + $4, cost_usd = usage_counters.cost_usd + $5`;
     const db = this.db;
