@@ -86,6 +86,45 @@ describe('media APIs', () => {
     const r = await app.inject({ method: 'POST', url: '/v1/images/generations', headers: { host: 'aigw.example.com' }, payload: { model: 'gpt-image-2', prompt: 'x' } });
     expect(r.statusCode).toBe(401);
   });
-});
 
-export { createHash };
+  describe('multipart uploads', () => {
+    async function multipart(fields: Record<string, string>, file: { field: string; name: string; type: string; bytes: Uint8Array<ArrayBuffer> }) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(fields)) form.set(k, v);
+      form.set(file.field, new File([file.bytes], file.name, { type: file.type }));
+      const encoded = new Response(form);
+      return { payload: Buffer.from(await encoded.arrayBuffer()), type: encoded.headers.get('content-type')! };
+    }
+    const audio = new Uint8Array(Array.from({ length: 200_000 }, (_, i) => (i * 7) % 256));
+    const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+
+    it('transcribes an upload: the file reaches the upstream unchanged and the model is the deployment', async () => {
+      const { app, auth, seen, ledger } = await setup();
+      const { payload, type } = await multipart({ model: 'stt', response_format: 'json' }, { field: 'file', name: 'clip.mp3', type: 'audio/mpeg', bytes: audio });
+      const r = await app.inject({ method: 'POST', url: '/v1/audio/transcriptions', headers: { ...auth, 'content-type': type }, payload });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().text).toBe('mock transcript');
+      expect(seen[0]).toMatchObject({ path: '/openai/v1/audio/transcriptions', body: { model: 'stt-deployment', fileBytes: audio.length, fileSha: sha(audio), fileName: 'clip.mp3' } });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect((await ledger.list('chat-app:user-1'))[0]).toMatchObject({ model_id: 'stt', protocol: 'transcription', usage: { input: 40, output: 3 } });
+    });
+
+    it('edits an image upload', async () => {
+      const { app, auth, seen } = await setup();
+      const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, ...Array.from({ length: 5000 }, (_, i) => i % 256)]);
+      const { payload, type } = await multipart({ model: 'gpt-image-2', prompt: 'add a hat' }, { field: 'image', name: 'cat.png', type: 'image/png', bytes: png });
+      const r = await app.inject({ method: 'POST', url: '/v1/images/edits', headers: { ...auth, 'content-type': type }, payload });
+      expect(r.statusCode).toBe(200);
+      expect(seen[0]).toMatchObject({ path: '/openai/v1/images/edits', body: { model: 'gpt-image-2-deployment', fileBytes: png.length, fileSha: sha(png) } });
+    });
+
+    it('refuses uploads over 26 MB and requests that are not multipart', async () => {
+      const { app, auth, seen } = await setup();
+      const big = await multipart({ model: 'stt' }, { field: 'file', name: 'big.wav', type: 'audio/wav', bytes: new Uint8Array(27 * 1024 * 1024) });
+      expect((await app.inject({ method: 'POST', url: '/v1/audio/transcriptions', headers: { ...auth, 'content-type': big.type }, payload: big.payload })).statusCode).toBe(413);
+      const json = await app.inject({ method: 'POST', url: '/v1/audio/transcriptions', headers: auth, payload: { model: 'stt' } });
+      expect([json.statusCode, json.json().error.type]).toEqual([400, 'invalid_request']);
+      expect(seen).toHaveLength(0);
+    });
+  });
+});
