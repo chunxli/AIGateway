@@ -15,7 +15,7 @@ export interface FoundryOptions {
 export function foundryAdapter(options: FoundryOptions): ProviderAdapter {
   return {
     id: 'foundry',
-    protocols: ['messages', 'responses'],
+    protocols: ['messages', 'responses', 'images', 'speech', 'transcription', 'video'],
     async target(model: Model, attempt: AttemptContext): Promise<UpstreamTarget> {
       const authorization = await options.authorize(model, attempt.signal);
       const headers: Record<string, string> = { 'content-type': 'application/json', accept: attempt.stream ? 'text/event-stream' : 'application/json' };

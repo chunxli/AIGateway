@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { object } from '../observation.ts';
 
+/** Deterministic "audio" returned by the mock speech API. */
+export const MOCK_AUDIO = Buffer.from(Array.from({ length: 4096 }, (_, i) => i % 251));
 export interface MockOptions {
   port?: number; chunkSize?: number; delayMs?: number;
   scenario?: 'normal' | 'truncated' | 'timeout' | 'binding' | 'binding-recovery' | 'missing-usage' | 'duplicate' | 'rate-limit' | 'failed' | 'malformed' | 'cut';
@@ -13,7 +16,32 @@ export async function startMock(options: MockOptions = {}) {
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const body = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const raw = Buffer.concat(chunks);
+    // Media APIs (online Gateway): images, speech, multipart transcription and edits.
+    if (req.url?.endsWith('/images/generations') || req.url?.endsWith('/audio/speech')) {
+      const media = object(JSON.parse(raw.toString('utf8')));
+      options.onRequest?.(req.url, media, req.headers);
+      if (req.url.endsWith('/audio/speech')) {
+        res.writeHead(200, { 'content-type': 'audio/mpeg' });
+        res.write(MOCK_AUDIO.subarray(0, 1000));
+        await new Promise(resolve => setTimeout(resolve, 10));
+        res.end(MOCK_AUDIO.subarray(1000));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ created: 1, data: [{ b64_json: 'aW1hZ2U=' }], usage: { input_tokens: 12, output_tokens: 272, total_tokens: 284 } }));
+      return;
+    }
+    if (req.url?.endsWith('/audio/transcriptions') || req.url?.endsWith('/images/edits')) {
+      const form = await new Request('http://mock.invalid/', { method: 'POST', headers: { 'content-type': String(req.headers['content-type']) }, body: new Uint8Array(raw) }).formData();
+      const file = form.get('file') ?? form.get('image');
+      const bytes = file instanceof Blob ? Buffer.from(await file.arrayBuffer()) : Buffer.alloc(0);
+      options.onRequest?.(req.url, { model: form.get('model'), fileBytes: bytes.length, fileSha: createHash('sha256').update(bytes).digest('hex'), fileName: file instanceof File ? file.name : null }, req.headers);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.url.endsWith('/images/edits') ? { created: 1, data: [{ b64_json: 'ZWRpdA==' }], usage: { input_tokens: 300, output_tokens: 272 } } : { text: 'mock transcript', usage: { type: 'tokens', input_tokens: 40, output_tokens: 3 } }));
+      return;
+    }
+    const body = object(JSON.parse(raw.toString('utf8')));
     options.onRequest?.(req.url ?? '', body, req.headers);
     const bindingMismatch = options.scenario === 'binding' || (options.scenario === 'binding-recovery' &&
       (object(object(body.thinking).block_binding).prefix_mismatch_behavior !== 'drop_block' ||

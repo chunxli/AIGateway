@@ -17,6 +17,8 @@ import { applyClient, defaultClientTargets, enableByokSetting, planClient, type 
 import type { ModelOverrides } from './model-overrides.ts';
 import type { ModelCatalogStore } from './model-docs.ts';
 import { CaptureStore, type CaptureHandle } from './capture.ts';
+import { readBounded } from './http-read.ts';
+import { registerMediaRoutes } from './media.ts';
 import type { UsagePolicy } from './usage-policy.ts';
 import { AdapterRegistry, foundryAdapter, type Protocol, type ProviderAdapter } from './adapters/index.ts';
 import { reconcile } from './reconcile.ts';
@@ -104,6 +106,8 @@ export interface GatewayOptions {
   ready?: () => Promise<boolean>;
   /** Online per-app admission (allowed models, rate limits, budgets) and usage accounting. */
   policy?: UsagePolicy;
+  /** Online: image, speech, transcription and video APIs (src/media.ts). */
+  media?: boolean;
   /** Online: trusted issuers with their limits and today's usage, for the Portal's read-only view. */
   onlineApps?: () => Promise<unknown[]>;
 }
@@ -641,9 +645,15 @@ export function createGateway(options: GatewayOptions) {
       lastContentMs: observation.lastContentMs, streamStats: observation.streamStats,
       upstreamMeta: run.upstreamHeaders ? { ...run.upstreamHeaders, billing: observation.billing } : null,
     };
+    persistAttempt(attempt, observation.billing);
+  }
+
+  /** Settles usage with the policy and queues the ledger record; failures and overflow go to the spool. */
+  function persistAttempt(attempt: Attempt, billing?: Parameters<typeof estimateCost>[4]): void {
+    const { requestId, attemptId } = attempt;
     if (options.policy) {
-      const estimate = estimateCost(run.model, observation.usage, new Date(), prices, observation.billing);
-      options.policy.settle(run.caller, run.model, observation.usage, estimate.currency === 'USD' ? estimate.amount : null);
+      const estimate = estimateCost(attempt.model, attempt.usage, new Date(), prices, billing);
+      options.policy.settle(attempt.caller, attempt.model, attempt.usage, estimate.currency === 'USD' ? estimate.amount : null);
     }
     if (queued >= 1000) {
       app.log.error({ code: 'ledger_queue_full', requestId, attemptId }, 'Usage record queued to the local spool');
@@ -660,6 +670,8 @@ export function createGateway(options: GatewayOptions) {
     }).finally(() => { queued--; writes.delete(write); });
     writes.add(write);
   }
+
+  if (options.media) registerMediaRoutes({ app, config, adapters, callerOf, ...(options.policy ? { policy: options.policy } : {}), persist: attempt => persistAttempt(attempt), timeoutMs: config.timeoutMs, maxDurationMs: config.maxDurationMs });
 
   for (const protocol of ['messages', 'responses'] as const) {
     for (const path of [`/v1/${protocol}`, `/portal/api/${protocol}`]) {
@@ -744,21 +756,4 @@ const ONLINE_ROUTES = new Set([
 ]);
 function decodedPath(raw: string): string {
   try { return decodeURIComponent(raw); } catch { return raw; }
-}
-async function readBounded(response: Response, limit: number, first?: () => void): Promise<string> {
-  if (!response.body) throw new GatewayError(502, 'empty_upstream_body', 'Upstream returned an empty body');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      first?.();
-      size += value.length;
-      if (size > limit) throw new GatewayError(502, 'upstream_body_too_large', 'Upstream JSON exceeds the non-streaming limit');
-      chunks.push(value);
-    }
-    return Buffer.concat(chunks).toString('utf8');
-  } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } }
 }
