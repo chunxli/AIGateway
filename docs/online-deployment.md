@@ -245,6 +245,13 @@ These could not be checked without Azure; confirm them once:
   because consumption environments have no fixed outbound address. For a private setup, use a
   VNet-integrated environment and a private endpoint for PostgreSQL.
 - **Request bodies are never stored online** (capture is off and not reachable).
+- **Media models** (images, speech, transcription, fal.ai video) are added like chat models, from
+  Foundry 连接: the Gateway reads each deployment's capabilities to pick its API. The same
+  Cognitive Services User role covers them. fal.ai video models also need the subscription preview
+  feature `Fal.EnableDeploy` and a route in `src/fal-models.ts` (unknown fal.ai models cannot be
+  added). Media calls are in the ledger with token usage when the API reports it (images,
+  transcription); there are no prices for media yet, so daily cost budgets do not count them, while
+  daily token budgets and per-minute limits do.
 
 ## Adding another model provider
 

@@ -105,6 +105,7 @@ Browser-origin requests are denied. The executable always binds `127.0.0.1`.
 | `GET /v1/models` | Explicit catalog with capabilities and unknown limits |
 | `GET /admin/requests` | Last 100 attempts for local caller |
 | Chat Completions | **Not supported**, returns 501 |
+| Images, speech, transcription, fal.ai video | Online Gateway only; see [token contract](docs/mobile-token-contract.md#images-audio-and-video) |
 
 Unknown native fields are forwarded to the native API to validate, not silently
 dropped. Unsupported Gateway features (background Responses, conversation

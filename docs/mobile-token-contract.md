@@ -58,6 +58,28 @@ Responses, including SSE streaming.
 | 429 `rate_limited` | Per-minute limit | Wait `retry-after` seconds |
 | 429 `daily_budget_exhausted` | Daily budget used up (resets 00:00 UTC) | Wait `retry-after` seconds or tell the user |
 
+## Images, audio and video
+
+The same bearer token works for the media APIs. `model` is always the Gateway's platform model ID;
+the Gateway substitutes the deployment and its credentials.
+
+| API | Request | Response |
+| --- | --- | --- |
+| `POST /v1/images/generations` | JSON (OpenAI Images: `prompt`, `size`, `n`, `quality`, ...) | JSON with `data[].b64_json` |
+| `POST /v1/images/edits` | `multipart/form-data`: `model`, `prompt`, `image` file(s), optional `mask` | JSON |
+| `POST /v1/audio/speech` | JSON: `input`, `voice`, optional `response_format`, `instructions` | Audio bytes, streamed (`audio/mpeg` by default) |
+| `POST /v1/audio/transcriptions` | `multipart/form-data`: `model`, `file` (max 26 MB), optional `response_format`, `language`, `prompt` | JSON or text, per `response_format` |
+| `POST /v1/video/generations/{mode}` | JSON: fal.ai fields (`prompt`, `duration`, `aspect_ratio`, `resolution`, `image_url`, `references`) | `202 { id, model, status }` |
+| `GET /v1/video/generations/{id}` | | `{ status }`; when `COMPLETED`, `video.content_url` |
+| `GET /v1/video/generations/{id}/content` | | The video file, streamed |
+
+Video generation is asynchronous: submit with `mode` `text-to-video`, `image-to-video` or
+`reference-to-video` (as the model supports), poll every few seconds until `COMPLETED` (or `FAILED` /
+`CANCELED`), then download from `content_url` with the same token. A job is visible only to the user
+who submitted it. Input images and videos for fal.ai must be public HTTPS URLs.
+
+Image and audio calls can take much longer than chat to start; allow at least a few minutes.
+
 ## Recommended hardening in your backend
 
 - Issue tokens only to authenticated sessions, and keep lifetimes short (5 to 15 minutes).
