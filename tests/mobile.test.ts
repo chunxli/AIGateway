@@ -217,6 +217,8 @@ describe('mobile app requests', () => {
     await call('POST', '/v1/responses', { model: 'mock-gpt', input: 'x', store: false }, auth);
     expect(upstream.at(-1)!.store).toBe(false);
     expect((await call('POST', '/v1/responses', { model: 'mock-gpt', input: 'x', store: true }, auth)).statusCode).toBe(400);
+    const tooBig = await call('POST', '/v1/responses', { model: 'mock-gpt', input: 'x'.repeat(17 * 1024 * 1024) }, auth);
+    expect(tooBig.statusCode).toBe(413);
   });
 
   it('keeps prompts and outputs out of logs and the ledger', async () => {
