@@ -115,8 +115,7 @@ module foundryRoles 'modules/foundry-role.bicep' = [for account in foundryAccoun
   }
 }]
 
-// Holds the mobile token service's signing key (non-exportable EC P-256, created once with
-// `az keyvault key create`, see docs/online-deployment.md), used by the inference identity.
+// Holds the mobile token service's signing key, used by the inference identity.
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: '${namePrefix}-kv-${take(suffix, 8)}'
   location: location
@@ -127,6 +126,19 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableSoftDelete: true
     softDeleteRetentionInDays: 30
     enablePurgeProtection: true
+  }
+}
+
+// Non-exportable EC P-256 signing key. ARM creates the first version only if the key does not
+// exist and never adds versions on later deployments; rotate with `az keyvault key rotate`.
+resource mobileSigningKey 'Microsoft.KeyVault/vaults/keys@2023-07-01' = {
+  parent: vault
+  name: 'mobile-jwt-signing'
+  properties: {
+    kty: 'EC'
+    curveName: 'P-256'
+    keyOps: ['sign', 'verify']
+    attributes: { enabled: true, exportable: false }
   }
 }
 
@@ -287,3 +299,5 @@ output runtimeIdentityClientId string = runtimeIdentity.properties.clientId
 output postgresHost string = pgHost
 output postgresRole string = runtimeIdentity.name
 output keyVaultName string = vault.name
+// For the mobile apps' keyVaultKeyId setting (versionless).
+output mobileSigningKeyUri string = mobileSigningKey.properties.keyUri

@@ -268,16 +268,13 @@ For apps without a backend. Built-in authentication lets anonymous requests thro
 (`AllowAnonymous`); the Gateway authenticates every route itself and the platform still removes any
 client-supplied `x-ms-client-principal` header.
 
-1. Create the signing key once (non-exportable EC P-256, sign and verify only). Your account needs
-   `Key Vault Crypto Officer` on the vault for this step:
+1. The template creates the signing key `mobile-jwt-signing` (non-exportable EC P-256, sign and
+   verify only; output `mobileSigningKeyUri`). Later deployments leave it unchanged.
 
-   ```powershell
-   az keyvault key create --vault-name <vault> --name mobile-jwt-signing --kty EC --curve P-256 --ops sign verify
-   ```
-
-   To rotate, run `az keyvault key rotate` (or create a new version): the Gateway publishes every
-   enabled version and starts signing with a new one after 10 minutes. Disable old versions once
-   their tokens have expired (15 minutes).
+   To rotate (needs `Key Vault Crypto Officer` on the vault), run
+   `az keyvault key rotate --vault-name <vault> --name mobile-jwt-signing`: the Gateway publishes
+   every enabled version and starts signing with a new one after 10 minutes. Disable old versions
+   once their tokens have expired (15 minutes).
 2. In the Portal, **接入方**: add an app of type App Attest for production (for example
    `medical-collection-ios`) and, if needed, one for development (`medical-collection-ios-dev`),
    with allowed models and limits (for example 6 requests per user per minute, 30 per user per day,
