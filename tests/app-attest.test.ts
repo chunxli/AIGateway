@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { X509Certificate } from 'node:crypto';
+import { X509Certificate, createHash, sign } from 'node:crypto';
 import { CborError, decodeCbor } from '../src/mobile/cbor.ts';
 import { DerError, readTlv } from '../src/mobile/der.ts';
 import { APPLE_APP_ATTEST_ROOT_PEM, APPLE_APP_ATTEST_ROOT_SHA256, AttestError, challengeForms, decodeBase64, verifyAssertion, verifyAttestation } from '../src/mobile/app-attest.ts';
@@ -94,6 +94,20 @@ describe('App Attest verification', () => {
     expect(() => verifyAssertion({ assertion: kit.assert(device, Buffer.from(CHALLENGE), { rpId: Buffer.alloc(32) }), clientData: data, publicKey, appIdentifier: APP, previousCounter: 1 })).toThrow(/another app/);
     const other = kit.attest(CHALLENGE);
     expect(() => verifyAssertion({ assertion: kit.assert(other.device, Buffer.from(CHALLENGE)), clientData: data, publicKey, appIdentifier: APP, previousCounter: 0 })).toThrow(/signature/);
+  });
+
+  it('verifies the signature over the nonce as Apple specifies, and refuses the unhashed form', () => {
+    const { device, attestation } = kit.attest(CHALLENGE);
+    const { publicKey } = run(attestation, device.keyId);
+    const counter = Buffer.alloc(4); counter.writeUInt32BE(1);
+    const authenticatorData = Buffer.concat([createHash('sha256').update(APP).digest(), Buffer.from([0]), counter]);
+    const clientDataHash = createHash('sha256').update(CHALLENGE).digest();
+    const nonce = createHash('sha256').update(Buffer.concat([authenticatorData, clientDataHash])).digest();
+    // Apple: the assertion signature is valid for nonce (ECDSA with SHA-256 over nonce).
+    const apple = cbor({ signature: sign('sha256', nonce, device.privateKey), authenticatorData });
+    expect(verifyAssertion({ assertion: apple, clientData: challengeForms(CHALLENGE), publicKey, appIdentifier: APP, previousCounter: 0 })).toBe(1);
+    const unhashed = cbor({ signature: sign('sha256', Buffer.concat([authenticatorData, clientDataHash]), device.privateKey), authenticatorData });
+    expect(() => verifyAssertion({ assertion: unhashed, clientData: challengeForms(CHALLENGE), publicKey, appIdentifier: APP, previousCounter: 0 })).toThrow(/signature/);
   });
 
   it('decodes base64 and base64url with a size cap', () => {

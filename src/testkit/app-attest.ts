@@ -88,7 +88,9 @@ export function attestKit(appIdentifier: string) {
     device.counter = over.counter ?? device.counter + 1;
     const counter = Buffer.alloc(4); counter.writeUInt32BE(device.counter);
     const authenticatorData = Buffer.concat([over.rpId ?? rpId, Buffer.from([0]), counter]);
-    const signature = sign('sha256', Buffer.concat([authenticatorData, sha256(clientData)]), device.privateKey);
+    // As the Secure Enclave does: ECDSA-SHA256 over nonce = SHA256(authenticatorData ‖ SHA256(clientData)).
+    const nonce = sha256(authenticatorData, sha256(clientData));
+    const signature = sign('sha256', nonce, device.privateKey);
     return cbor({ signature, authenticatorData });
   }
 

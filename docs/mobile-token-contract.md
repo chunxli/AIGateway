@@ -103,6 +103,8 @@ nothing personal is sent or stored. Each installation gets a random, stable `sub
 - **Client data is the challenge string**: pass `SHA256(Data(challenge.utf8))` as `clientDataHash` to
   `attestKey` and `generateAssertion`. (The 32 bytes the challenge encodes are accepted too.)
 - A challenge is single use and valid for 5 minutes; get a new one for every register or token call.
+- The assertion signature is ECDSA-SHA256 over nonce = `SHA256(authenticatorData ‖ SHA256(clientData))`,
+  exactly what `generateAssertion` produces; the app computes nothing beyond `clientDataHash`.
 - Register once per installation key (first launch, or after the key is lost), then request a token
   whenever the current one is close to `expiresAt`. Tokens last 10 minutes by default.
 - Tokens: ES256, header `kid`; `iss` = `https://<gateway>/mobile/<appId>`, `aud` = `https://<gateway>`,
@@ -116,7 +118,7 @@ nothing personal is sent or stored. Each installation gets a random, stable `sub
 | Status | `error.type` | App behaviour |
 | --- | --- | --- |
 | 400 | `invalid_request` | Fix the request |
-| 401 | `attestation_invalid`, `assertion_invalid`, `challenge_invalid`, `environment_not_allowed` | Get a new challenge and retry once; on repeated `assertion_invalid`, generate a new key and register again |
+| 401 | `attestation_invalid`, `assertion_invalid`, `challenge_invalid`, `environment_not_allowed` | Get a new challenge and retry once, then back off. Keep the key: generate a new one only when it is lost (reinstall, `DCError.invalidKey`) |
 | 401 | `key_not_registered` | Register the key (attestation), then request a token |
 | 403 | `installation_blocked` | Do not retry |
 | 409 | `challenge_used` | Get a new challenge |

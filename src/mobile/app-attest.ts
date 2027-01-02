@@ -149,8 +149,9 @@ export function verifyAttestation(input: {
 }
 
 /**
- * Validates an App Attest assertion over `clientData`: signature by the registered key over
- * authenticatorData ‖ SHA256(clientData), relying party, and a counter above the stored one.
+ * Validates an App Attest assertion over `clientData`: ECDSA-SHA256 signature by the registered
+ * key over nonce = SHA256(authenticatorData ‖ SHA256(clientData)), relying party, and a counter
+ * above the stored one.
  * Returns the new counter, which the caller must store atomically (only if still higher).
  */
 export function verifyAssertion(input: { assertion: Buffer; clientData: readonly Buffer[]; publicKey: string; appIdentifier: string; previousCounter: number }): number {
@@ -160,8 +161,10 @@ export function verifyAssertion(input: { assertion: Buffer; clientData: readonly
     const authData = cborField(obj, 'authenticatorData', 'bytes');
     const auth = parseAuthData(authData, false);
     const key = createPublicKey(input.publicKey);
+    // nonce = SHA256(authenticatorData ‖ SHA256(clientData)); the device signs nonce with
+    // ECDSA-SHA256, which hashes it once more, so nonce itself is the message to verify.
     const signed = input.clientData.some(data => {
-      try { return verify('sha256', Buffer.concat([authData, sha256(data)]), { key, dsaEncoding: 'der' }, signature); }
+      try { return verify('sha256', sha256(authData, sha256(data)), { key, dsaEncoding: 'der' }, signature); }
       catch { return false; }
     });
     if (!signed) throw new AttestError('Assertion signature is invalid');
