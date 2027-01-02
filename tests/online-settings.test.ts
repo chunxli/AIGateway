@@ -81,3 +81,39 @@ describe('models derived from discovered deployments', () => {
     expect(services).toMatchObject({ endpoint: 'https://acct-sub.services.ai.azure.com/openai/v1/responses', scope: 'https://ai.azure.com/.default' });
   });
 });
+
+describe('media models derived from deployment capabilities', () => {
+  const dep = (name: string, model: string, format: string, capabilities: Record<string, string>) => ({ name, model, version: '1', format, sku: 'GlobalStandard', capacity: 1, state: 'Succeeded', versionUpgrade: null, capabilities, configured: [] });
+  const inv = (kind: string, deployments: ReturnType<typeof dep>[]) => ({ account: () => ({
+    id: 'acct', name: 'acct', subscriptionId: 's', connectionId: 'me', resourceGroup: 'g', location: 'eastus2', kind, sku: 'S0', endpoint: null,
+    subdomain: 'media-sub', state: 'Succeeded', source: 'subscription' as const, deploymentsError: null, deployments }) });
+  it('maps image, speech, transcription and fal.ai video deployments to their APIs', async () => {
+    const { deriveModel, AZURE_OPENAI_SCOPE } = await import('../src/model-registry.ts');
+    const i = inv('AIServices', [
+      dep('gpt-image-2', 'gpt-image-2', 'OpenAI', { imageGenerations: 'true', imageEdits: 'true' }),
+      dep('gpt-4o-mini-tts', 'gpt-4o-mini-tts', 'OpenAI', { audioSpeech: 'true', chatCompletion: 'false' }),
+      dep('gpt-transcribe', 'gpt-transcribe', 'OpenAI', { audioTranscriptions: 'true', chatCompletion: 'false' }),
+      dep('Fal-Kling-V3-Pro', 'Fal-Kling-V3-Pro', 'fal.ai', { videoGenerations: 'true' }),
+      dep('Fal-LTX-2.5-Pro', 'Fal-LTX-2.5-Pro', 'fal.ai', { videoGenerations: 'true' }),
+      dep('Fal-Unknown', 'Fal-Unknown', 'fal.ai', { videoGenerations: 'true' }),
+    ]);
+    const get = (d: string) => deriveModel(i, { accountId: 'acct', deployment: d }, []);
+    expect(get('gpt-image-2')).toMatchObject({ protocol: 'images', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/images', capabilities: { tools: false } });
+    expect(get('gpt-4o-mini-tts')).toMatchObject({ protocol: 'speech', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/audio/speech' });
+    expect(get('gpt-transcribe')).toMatchObject({ protocol: 'transcription', endpoint: 'https://media-sub.services.ai.azure.com/openai/v1/audio/transcriptions' });
+    expect(get('Fal-Kling-V3-Pro')).toMatchObject({ protocol: 'video', endpoint: 'https://media-sub.services.ai.azure.com/providers/falai/kling/v3/pro', scope: AZURE_OPENAI_SCOPE });
+    expect(get('Fal-Kling-V3-Pro').routeSuffix).toBeUndefined();
+    expect(get('Fal-LTX-2.5-Pro')).toMatchObject({ endpoint: 'https://media-sub.services.ai.azure.com/providers/falai/lightricks/ltx-2.5', routeSuffix: '/pro' });
+    expect(() => get('Fal-Unknown')).toThrow('src/fal-models.ts');
+    const classic = inv('OpenAI', [dep('Fal-Kling-V3-Pro', 'Fal-Kling-V3-Pro', 'fal.ai', { videoGenerations: 'true' })]);
+    expect(() => deriveModel(classic, { accountId: 'acct', deployment: 'Fal-Kling-V3-Pro' }, [])).toThrow('fal.ai video');
+  });
+  it('keeps media models out of coding-client configuration', async () => {
+    const { clientConfigs } = await import('../src/clients.ts');
+    const config = await loadConfig();
+    const speech = { ...config.models[1]!, id: 'tts', protocol: 'speech' as const, endpoint: 'http://127.0.0.1:4318/v1/audio/speech' };
+    const out = clientConfigs({ ...config, models: [...config.models, speech] });
+    expect(JSON.stringify(out)).not.toContain('"tts"');
+    expect(out.warnings.join(' ')).not.toContain('tts');
+  });
+});

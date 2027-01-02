@@ -5,7 +5,7 @@ import { api, describeError, post, type Ctx } from './lib';
 export type OnlineConnection = { id: string; label: string; kind: 'managed-identity' | 'federated'; tenantId: string; subscriptionId?: string; clientId?: string };
 /** A Gateway model as stored; unknown fields are kept when saving. */
 export type OnlineModel = {
-  id: string; baseModel: string; version: string | null; protocol: 'messages' | 'responses'; provider: string; resource: string; deployment: string;
+  id: string; baseModel: string; version: string | null; protocol: 'messages' | 'responses' | 'images' | 'speech' | 'transcription' | 'video'; provider: string; resource: string; deployment: string;
   endpoint: string; connection?: string;
   capabilities: { tools: boolean | null; vision: boolean | null; reasoning: boolean | null };
   limits: { input: number | null; output: number | null };

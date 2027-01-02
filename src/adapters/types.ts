@@ -1,6 +1,6 @@
 import type { Model } from '../config.ts';
 
-export type Protocol = 'messages' | 'responses';
+export type Protocol = Model['protocol'];
 
 /** What an adapter needs to know about one attempt, beyond the model. */
 export interface AttemptContext {

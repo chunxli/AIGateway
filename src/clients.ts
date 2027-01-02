@@ -1,14 +1,16 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadConfig, type Config } from './config.ts';
+import { isChatProtocol, loadConfig, type Config } from './config.ts';
 
 export function clientConfigs(config: Config) {
   const unsupportedEffort: string[] = [];
   const base = `http://127.0.0.1:${config.port}`;
-  const known = config.models.filter(m => m.capabilities.tools === true && m.limits.input !== null && m.limits.output !== null);
+  // Coding clients use the chat APIs only; media models (images, audio, video) are not listed.
+  const chat = config.models.filter(m => isChatProtocol(m.protocol));
+  const known = chat.filter(m => m.capabilities.tools === true && m.limits.input !== null && m.limits.output !== null);
   const credentialCommand = `"${process.execPath}" "${resolve('dist', 'src', 'credential.js')}"`;
   return {
-    warnings: config.models.filter(m => !known.includes(m)).map(m => `${m.id}: tools/limits need confirmation; omitted rather than inventing capabilities`),
+    warnings: chat.filter(m => !known.includes(m)).map(m => `${m.id}: tools/limits need confirmation; omitted rather than inventing capabilities`),
     vscode: [{
       name: 'AI Gateway', vendor: 'customendpoint', apiKey: '${input:aiGatewayLocalKey}',
       models: known.map(m => ({

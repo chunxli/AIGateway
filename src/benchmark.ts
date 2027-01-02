@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Config, Model } from './config.ts';
+import { isChatProtocol, type Config, type Model } from './config.ts';
 import type { Database } from './db/ledger.ts';
 import { Observation, object, percentile } from './observation.ts';
 import { estimateCost, priceFor, type Price } from './pricing.ts';
@@ -219,6 +219,7 @@ export class BenchmarkRunner {
   private model(id: string): Model {
     const model = this.o.config.models.find(m => m.id === id);
     if (!model) throw new GatewayError(400, 'unknown_model', 'Choose a configured platform model ID');
+    if (!isChatProtocol(model.protocol)) throw new GatewayError(400, 'unsupported_protocol', 'Benchmarks measure chat models only');
     return model;
   }
 }

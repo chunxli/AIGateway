@@ -12,7 +12,7 @@ const snapshotSchema = z.array(z.object({
   resource: z.string().min(1),
   deployment: z.string().min(1),
   model_version: z.string().nullable(),
-  protocol: z.enum(['messages', 'responses']),
+  protocol: z.string().min(1).max(40),
   status: z.string().min(1),
   http_status: z.number().int().nullable(),
   error_code: z.string().nullable(),

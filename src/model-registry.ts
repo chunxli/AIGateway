@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { configSchema, isPreservedThinkingModel, modelSchema, type Config, type Model } from './config.ts';
+import { CHAT_PROTOCOLS, MEDIA_PROTOCOLS, configSchema, isChatProtocol, isPreservedThinkingModel, modelSchema, type Config, type Model } from './config.ts';
+import { falRoute } from './fal-models.ts';
 import { GatewayError } from './providers.ts';
 import { SerialQueue, writeFileAtomic } from './atomic-file.ts';
 import type { InventoryService } from './inventory.ts';
@@ -14,7 +15,7 @@ export const AZURE_OPENAI_SCOPE = 'https://cognitiveservices.azure.com/.default'
 export const deploymentModelInput = z.object({
   accountId: z.string(), deployment: z.string(),
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
-  protocol: z.enum(['messages', 'responses']).optional(),
+  protocol: z.enum([...CHAT_PROTOCOLS, ...MEDIA_PROTOCOLS]).optional(),
   limits: z.object({ input: z.number().int().positive().nullable(), output: z.number().int().positive().nullable() }).strict().optional(),
   capabilities: z.object({ tools: z.boolean().nullable(), vision: z.boolean().nullable(), reasoning: z.boolean().nullable() }).strict().optional(),
 }).strict();
@@ -31,21 +32,36 @@ export function deriveModel(inventory: Pick<InventoryService, 'account'>, p: z.i
   if (d.configured.length) throw new GatewayError(409, 'deployment_already_added', `This deployment is already served as ${d.configured.join(', ')}.`);
   if (!account.subdomain) throw new GatewayError(400, 'no_endpoint', 'The account has no custom subdomain, so a Foundry endpoint cannot be derived.');
   const baseModel = d.model ?? d.name;
-  const protocol = p.protocol ?? (/^claude-/i.test(baseModel) || /anthropic/i.test(d.format ?? '') ? 'messages' : d.format === 'OpenAI' ? 'responses' : undefined);
+  // The deployment's own capabilities name its API; chat models fall back to the model format.
+  const caps = d.capabilities ?? {};
+  const has = (k: string) => caps[k] === 'true';
+  const protocol: Model['protocol'] | undefined = p.protocol
+    ?? (/fal\.ai/i.test(d.format ?? '') || has('videoGenerations') ? 'video'
+      : has('imageGenerations') || has('imageEdits') ? 'images'
+      : has('audioSpeech') ? 'speech'
+      : has('audioTranscriptions') ? 'transcription'
+      : /^claude-/i.test(baseModel) || /anthropic/i.test(d.format ?? '') ? 'messages' : d.format === 'OpenAI' ? 'responses' : undefined);
   if (!protocol) throw new GatewayError(400, 'protocol_required', 'Cannot infer the API for this model format; choose messages or responses.');
   const id = p.id ?? d.name;
   if (takenIds.includes(id)) throw new GatewayError(409, 'model_id_exists', `Platform model ID "${id}" is already used; choose another.`);
   // Classic Azure OpenAI accounts (kind OpenAI) are served on openai.azure.com, with the Azure OpenAI
   // token scope, and only speak the OpenAI APIs.
   const classic = account.kind === 'OpenAI';
-  if (classic && protocol === 'messages') throw new GatewayError(400, 'protocol_unsupported', 'Classic Azure OpenAI accounts do not serve the Messages API.');
+  if (classic && (protocol === 'messages' || protocol === 'video')) throw new GatewayError(400, 'protocol_unsupported', `Classic Azure OpenAI accounts do not serve the ${protocol === 'messages' ? 'Messages' : 'fal.ai video'} API.`);
+  const fal = protocol === 'video' ? falRoute(baseModel) : undefined;
+  if (protocol === 'video' && !fal) throw new GatewayError(400, 'unknown_fal_model', `No Foundry route is known for the fal.ai model "${baseModel}"; add it to src/fal-models.ts.`);
+  const host = classic ? `https://${account.subdomain}.openai.azure.com` : `https://${account.subdomain}.services.ai.azure.com`;
+  const path = { messages: '/anthropic/v1/messages', responses: '/openai/v1/responses', images: '/openai/v1/images', speech: '/openai/v1/audio/speech', transcription: '/openai/v1/audio/transcriptions', video: `/providers/falai/${fal?.root}` }[protocol];
+  const chat = isChatProtocol(protocol);
   return modelSchema.parse({
     id, baseModel, version: d.version, protocol, resource: account.name, deployment: d.name,
-    endpoint: classic
-      ? `https://${account.subdomain}.openai.azure.com/openai/v1/responses`
-      : `https://${account.subdomain}.services.ai.azure.com/${protocol === 'messages' ? 'anthropic' : 'openai'}/v1/${protocol}`,
-    ...(classic ? { scope: AZURE_OPENAI_SCOPE } : {}),
-    capabilities: p.capabilities ?? { tools: true, vision: null, reasoning: protocol === 'messages' && isPreservedThinkingModel(baseModel) ? true : null },
+    endpoint: `${host}${path}`,
+    ...(fal?.suffix ? { routeSuffix: fal.suffix } : {}),
+    // fal.ai routes take Cognitive Services tokens, like classic Azure OpenAI.
+    ...(classic || protocol === 'video' ? { scope: AZURE_OPENAI_SCOPE } : {}),
+    capabilities: p.capabilities ?? (chat
+      ? { tools: true, vision: null, reasoning: protocol === 'messages' && isPreservedThinkingModel(baseModel) ? true : null }
+      : { tools: false, vision: null, reasoning: false }),
     limits: p.limits ?? { input: null, output: null }, stateful: false,
     ...(account.connectionId !== 'default' ? { connection: account.connectionId } : {}),
   });
@@ -81,6 +97,7 @@ export class ModelRegistry {
     const input = deploymentModelInput.safeParse(value);
     if (!input.success) throw new GatewayError(400, 'invalid_model', 'Provide accountId and deployment; id may use letters, digits, . _ -; limits must be positive whole numbers or null.');
     const model = deriveModel(inventory, input.data, this.config.models.map(m => m.id));
+    if (!isChatProtocol(model.protocol)) throw new GatewayError(400, 'media_online_only', 'Image, audio and video models are served by the online Gateway only.');
     const parsed = configSchema.safeParse({ ...this.config, models: [...this.config.models, model] });
     if (!parsed.success) throw new GatewayError(400, 'invalid_model', 'The derived model does not satisfy the Gateway configuration rules.');
     await this.save([...this.added, model]);

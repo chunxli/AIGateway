@@ -1,3 +1,4 @@
+import { isChatProtocol } from './config.ts';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Model } from './config.ts';
@@ -36,6 +37,8 @@ export async function loadCatalog(path = process.env.GATEWAY_MODEL_CATALOG ?? 'c
  * falls back to "claude-opus-5-5" and "gpt-6.3-astra" never matches "gpt-6.3".
  */
 export function matchCatalog(catalog: readonly CatalogEntry[], baseModel: string, protocol: Model['protocol']): CatalogValues | null {
+  // The catalog covers chat models; media models have no token limits or chat capabilities to fill.
+  if (!isChatProtocol(protocol)) return null;
   const name = baseModel.toLowerCase();
   let best: { entry: CatalogEntry; key: string } | null = null;
   for (const entry of catalog) for (const key of entry.baseModels.map(k => k.toLowerCase())) {

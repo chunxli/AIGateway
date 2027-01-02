@@ -47,7 +47,7 @@ function SuiteCard({ runs, onCancel }: { runs: Run[]; onCancel: (id: string) => 
 }
 
 export function Benchmark({ ctx }: { ctx: Ctx }) {
-  const models = ctx.status.models;
+  const models = ctx.status.models.filter(m => m.protocol === 'messages' || m.protocol === 'responses');
   const [runs, setRuns] = useState<Run[]>([]);
   const [selected, setSelected] = useState<string[]>(() => models[0] ? [models[0].id] : []);
   const [mode, setMode] = useState<Mode>('parallel');

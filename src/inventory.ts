@@ -26,6 +26,8 @@ const API = '2024-10-01';
 export interface InventoryDeployment {
   name: string; model: string | null; version: string | null; format: string | null;
   sku: string | null; capacity: number | null; state: string | null; versionUpgrade: string | null;
+  // The deployment's reported capabilities (e.g. imageGenerations, audioSpeech, videoGenerations).
+  capabilities?: Record<string, string>;
   configured: string[];
 }
 export interface InventoryAccount {
@@ -200,7 +202,7 @@ export class InventoryService {
         account.deployments = deployments.items.map(d => {
           const p = object(d.properties), model = object(p.model), sku = object(d.sku);
           const name = str(d.name) ?? '';
-          return { name, model: str(model.name), version: str(model.version), format: str(model.format), sku: str(sku.name), capacity: num(sku.capacity), state: str(p.provisioningState), versionUpgrade: str(p.versionUpgradeOption), configured: this.configuredFor(account, name) };
+          return { name, model: str(model.name), version: str(model.version), format: str(model.format), sku: str(sku.name), capacity: num(sku.capacity), state: str(p.provisioningState), versionUpgrade: str(p.versionUpgradeOption), capabilities: stringValues(p.capabilities), configured: this.configuredFor(account, name) };
         });
         return account;
       });
@@ -304,4 +306,10 @@ const MAX_PAGES = 20;
 function subdomainOf(endpoint: string | null): string | null {
   if (!endpoint) return null;
   try { return new URL(endpoint).hostname.split('.')[0] ?? null; } catch { return null; }
+}
+/** String-valued entries only (deployment capabilities are reported as "true"/"false" strings). */
+function stringValues(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(object(value))) if (typeof v === 'string' && k.length <= 60) out[k] = v.slice(0, 60);
+  return out;
 }

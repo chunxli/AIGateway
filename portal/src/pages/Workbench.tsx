@@ -67,7 +67,9 @@ export function Limits({ ctx }: { ctx: Ctx }) {
 
 export function Playground({ ctx }: { ctx: Ctx }) {
   const { status } = ctx;
-  const [model, setModel] = useState(status.models[0]?.id ?? '');
+  // The Playground speaks the chat APIs; media models are called through their own endpoints.
+  const chatModels = status.models.filter((m): m is typeof m & { protocol: 'messages' | 'responses' } => m.protocol === 'messages' || m.protocol === 'responses');
+  const [model, setModel] = useState(chatModels[0]?.id ?? '');
   const [reasoning, setReasoning] = useState<ThinkingMode>('none');
   const [prompt, setPrompt] = useState('');
   const [answer, setAnswer] = useState('');
@@ -75,7 +77,7 @@ export function Playground({ ctx }: { ctx: Ctx }) {
   const [abort, setAbort] = useState<AbortController | null>(null);
   useEffect(() => () => abort?.abort(), [abort]);
   const quota = status.quota;
-  const chosen = status.models.find(m => m.id === model);
+  const chosen = chatModels.find(m => m.id === model);
   const outputLimit = quota?.limits.maxOutput ?? 512;
   const { exhausted, disabledUnsupported } = thinkingRestrictions(chosen, reasoning, status.mode === 'azure' && quota ? {
     used: { total: quota.used.total, opus: quota.used.opus, reasoning: quota.used.reasoning },
@@ -115,7 +117,7 @@ export function Playground({ ctx }: { ctx: Ctx }) {
   return <>
     <div className="heading"><div><p className="eyebrow">Playground</p><h1>模型测试</h1><p className="muted">单轮流式请求；Agent 工具循环请使用 Copilot 客户端。</p></div></div>
     <div className="notice"><strong>费用提示：</strong>每次发送可能产生费用，并按当前本机限额执行；限额可设为不限。模型可能不支持所选参数；不自动降级或重试。</div>
-    <form onSubmit={send} className="card panel playground"><label htmlFor="model">选择部署</label><select id="model" value={model} onChange={e => setModel(e.target.value)}>{status.models.map(m => <option key={m.id}>{m.id}</option>)}</select><small className="muted">协议：{chosen?.protocol} · 本次试用输出：{outputLimit} tokens{quota?.limits.maxOutput === null ? '（Gateway 无统一输出上限）' : ''}</small>
+    <form onSubmit={send} className="card panel playground"><label htmlFor="model">选择部署</label><select id="model" value={model} onChange={e => setModel(e.target.value)}>{chatModels.map(m => <option key={m.id}>{m.id}</option>)}</select><small className="muted">协议：{chosen?.protocol} · 本次试用输出：{outputLimit} tokens{quota?.limits.maxOutput === null ? '（Gateway 无统一输出上限）' : ''}</small>
       <label htmlFor="reasoning">推理模式</label><select id="reasoning" value={reasoning} onChange={e => setReasoning(e.target.value === 'low' ? 'low' : 'none')}><option value="none">关闭推理（如模型支持）</option><option value="low">低强度推理（消耗推理额度）</option></select>
       {disabledUnsupported && <p className="warning">此 Claude 模型不支持关闭推理，请选择低强度推理。Sonnet 5.5 的 between_tools 仍可能在工具调用间产生思考，本页面不将其视为无推理。</p>}
       {exhausted && <p className="warning">当前所选模式的已授权调用额度已用尽，请先确认新增额度。不会发送请求。</p>}

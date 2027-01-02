@@ -3,11 +3,30 @@ import { z } from 'zod';
 import { join } from 'node:path';
 
 const capability = z.boolean().nullable();
+/** Native chat APIs, served locally and online. */
+export const CHAT_PROTOCOLS = ['messages', 'responses'] as const;
+/** Media APIs (images, speech, transcription, fal.ai video), served by the online Gateway. */
+export const MEDIA_PROTOCOLS = ['images', 'speech', 'transcription', 'video'] as const;
+export type ChatProtocol = (typeof CHAT_PROTOCOLS)[number];
+export type MediaProtocol = (typeof MEDIA_PROTOCOLS)[number];
+export const isChatProtocol = (p: string): p is ChatProtocol => (CHAT_PROTOCOLS as readonly string[]).includes(p);
+/** The upstream path an endpoint must end with (or contain, for fal.ai) for its protocol. */
+export function endpointMatchesProtocol(pathname: string, protocol: string): boolean {
+  switch (protocol) {
+    case 'images': return pathname.endsWith('/v1/images');
+    case 'speech': return pathname.endsWith('/v1/audio/speech');
+    case 'transcription': return pathname.endsWith('/v1/audio/transcriptions');
+    case 'video': return pathname.startsWith('/providers/falai/');
+    default: return pathname.endsWith(`/v1/${protocol}`);
+  }
+}
 export const modelSchema = z.object({
   id: z.string().min(1),
   baseModel: z.string().min(1),
   version: z.string().nullable(),
-  protocol: z.enum(['messages', 'responses']),
+  protocol: z.enum([...CHAT_PROTOCOLS, ...MEDIA_PROTOCOLS]),
+  // fal.ai video: tier suffix after the mode route (e.g. "/pro" for LTX 2.5 Pro).
+  routeSuffix: z.string().regex(/^(\/[a-z0-9.-]+)+$/).max(40).optional(),
   // Provider adapter id (src/adapters). Checked against the registered adapters at startup.
   provider: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).default('foundry'),
   resource: z.string().min(1),
@@ -52,7 +71,7 @@ export const configSchema = z.object({
       ctx.addIssue({ code: 'custom', message: 'Mock endpoints must use HTTP on 127.0.0.1' });
     if (c.mode === 'azure' && (u.protocol !== 'https:' || !isFoundryHost(u.hostname)))
       ctx.addIssue({ code: 'custom', message: 'Azure endpoints must use HTTPS on services.ai.azure.com or openai.azure.com' });
-    if (!u.pathname.endsWith(`/v1/${m.protocol}`))
+    if (!endpointMatchesProtocol(u.pathname, m.protocol))
       ctx.addIssue({ code: 'custom', message: 'Endpoint path must match its native protocol' });
   }
 });
