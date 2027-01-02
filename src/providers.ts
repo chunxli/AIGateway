@@ -72,7 +72,9 @@ export function prepare(model: Model, value: unknown): Record<string, unknown> {
       throw new GatewayError(400, 'invalid_request', 'Binding controls require adaptive thinking and error or drop_block');
   }
   // Native fields are preserved. Unknown upstream parameters are rejected by the native API.
-  return { ...body, model: model.deployment };
+  // Stateless Responses deployments: the upstream stores responses unless told not to.
+  const store = model.protocol === 'responses' && !model.stateful && body.store === undefined ? { store: false } : {};
+  return { ...body, ...store, model: model.deployment };
 }
 function hasImage(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(hasImage);

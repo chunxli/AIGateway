@@ -13,7 +13,7 @@ describe('online settings store', () => {
     const db = await database();
     const first = await OnlineSettings.load(db, { connections: [conn('me')] });
     expect(first.snapshot().connections.map(c => c.id)).toEqual(['me']);
-    expect(first.snapshot().versions).toEqual({ connections: 1, models: 1, apps: 1 });
+    expect(first.snapshot().versions).toEqual({ connections: 1, models: 1, apps: 1, mobileApps: 1 });
     const second = await OnlineSettings.load(db, { connections: [conn('other')] });
     expect(second.snapshot().connections.map(c => c.id)).toEqual(['me']);
   });

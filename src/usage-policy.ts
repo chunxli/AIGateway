@@ -17,7 +17,7 @@ const secondsToMidnightUtc = (now: number) => { const d = new Date(now); return 
 const tokensOf = (u: Usage) => (u.input ?? 0) + (u.output ?? 0) + (u.cacheCreation ?? 0) + (u.cachedInput ?? 0);
 
 /** Requests per minute as a token bucket: bursts up to the limit, refilled continuously. */
-class Buckets {
+export class Buckets {
   private readonly buckets = new Map<string, { tokens: number; at: number }>();
   take(key: string, perMinute: number, now: number): number {
     const b = this.buckets.get(key) ?? { tokens: perMinute, at: now };
@@ -66,13 +66,15 @@ export class AppUsagePolicy implements UsagePolicy {
       const wait = this.buckets.take(key, perMinute, now);
       if (wait) throw new GatewayError(429, 'rate_limited', 'Too many requests; retry later', { retryAfter: wait });
     }
-    const budgets = limits.dailyTokens || limits.userDailyTokens || limits.dailyCostUsd || limits.userDailyCostUsd;
+    const budgets = limits.dailyTokens || limits.userDailyTokens || limits.dailyCostUsd || limits.userDailyCostUsd || limits.dailyRequests || limits.userDailyRequests;
     if (!budgets || !this.db) return;
-    const rows = (await this.db.query('SELECT subject, tokens, cost_usd FROM usage_counters WHERE day = $1 AND app_id = $2 AND subject IN ($3, $4)', [day(now), who.appId, '', who.subject])).rows;
-    const of = (subject: string) => { const r = rows.find(x => x.subject === subject); return { tokens: Number(r?.tokens ?? 0), cost: Number(r?.cost_usd ?? 0) }; };
+    const rows = (await this.db.query('SELECT subject, requests, tokens, cost_usd FROM usage_counters WHERE day = $1 AND app_id = $2 AND subject IN ($3, $4)', [day(now), who.appId, '', who.subject])).rows;
+    const of = (subject: string) => { const r = rows.find(x => x.subject === subject); return { requests: Number(r?.requests ?? 0), tokens: Number(r?.tokens ?? 0), cost: Number(r?.cost_usd ?? 0) }; };
     const appUsed = of(''), userUsed = of(who.subject);
-    if ((limits.dailyTokens && appUsed.tokens >= limits.dailyTokens) || (limits.dailyCostUsd && appUsed.cost >= limits.dailyCostUsd)
-      || (limits.userDailyTokens && userUsed.tokens >= limits.userDailyTokens) || (limits.userDailyCostUsd && userUsed.cost >= limits.userDailyCostUsd))
+    const over = (limit: number | undefined, used: number) => limit !== undefined && used >= limit;
+    // Counters move when an attempt settles, so concurrent requests can pass a limit by a few.
+    if (over(limits.dailyTokens, appUsed.tokens) || over(limits.dailyCostUsd, appUsed.cost) || over(limits.dailyRequests, appUsed.requests)
+      || over(limits.userDailyTokens, userUsed.tokens) || over(limits.userDailyCostUsd, userUsed.cost) || over(limits.userDailyRequests, userUsed.requests))
       throw new GatewayError(429, 'daily_budget_exhausted', 'The daily usage budget is used up; it resets at 00:00 UTC', { retryAfter: secondsToMidnightUtc(now) });
   }
 

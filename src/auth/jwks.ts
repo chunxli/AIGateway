@@ -22,7 +22,13 @@ export class JwksCache {
     this.now = options.now ?? Date.now;
   }
 
+  private readonly local = new Map<string, () => Promise<Jwk[]>>();
+  /** Keys this process publishes itself: read directly instead of over HTTP. */
+  serveLocally(url: string, keys: () => Promise<Jwk[]>): void { this.local.set(url, keys); }
+
   async keys(url: string): Promise<Jwk[]> {
+    const local = this.local.get(url);
+    if (local) return local();
     const entry = this.entries.get(url);
     if (entry && this.now() - entry.fetchedAt < this.maxAgeMs) return entry.keys;
     try { return await this.load(url); }
@@ -31,6 +37,8 @@ export class JwksCache {
 
   /** Refetch for an unknown key id, rate limited per URL. Returns the current keys either way. */
   async refresh(url: string): Promise<Jwk[]> {
+    const local = this.local.get(url);
+    if (local) return local();
     const entry = this.entries.get(url);
     if (entry && this.now() - entry.lastForced < this.forcedRefreshMs) return entry.keys;
     if (entry) entry.lastForced = this.now();

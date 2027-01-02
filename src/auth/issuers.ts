@@ -14,6 +14,8 @@ export const limitsSchema = z.object({
   userDailyTokens: z.number().int().positive().optional(),
   dailyCostUsd: z.number().positive().optional(),
   userDailyCostUsd: z.number().positive().optional(),
+  dailyRequests: z.number().int().positive().optional(),
+  userDailyRequests: z.number().int().positive().optional(),
 }).strict();
 const common = {
   appId: appIdSchema,
@@ -40,7 +42,13 @@ const entraIssuerSchema = z.object({
   requiredRoles: z.array(z.string().min(1)).default([]),
   maxTokenLifetimeSeconds: z.number().int().min(300).max(86_400).default(86_400),
 }).strict();
-export const issuerSchema = z.discriminatedUnion('kind', [appIssuerSchema, entraIssuerSchema]);
+/**
+ * A mobile app whose tokens this Gateway issues itself after Apple App Attest (src/mobile). The
+ * issuer, keys and audience follow from the public origin: iss {origin}/mobile/{appId}, JWKS
+ * {origin}/mobile/v1/jwks.json, aud {origin}.
+ */
+const mobileIssuerSchema = z.object({ kind: z.literal('mobile'), ...common }).strict();
+export const issuerSchema = z.discriminatedUnion('kind', [appIssuerSchema, entraIssuerSchema, mobileIssuerSchema]);
 export const issuersSchema = z.array(issuerSchema).superRefine((list, ctx) => {
   const seen = new Set<string>();
   for (const i of list) { if (seen.has(i.appId)) ctx.addIssue({ code: 'custom', message: `Duplicate appId "${i.appId}"` }); seen.add(i.appId); }
@@ -55,6 +63,9 @@ export function parseCaller(caller: string): { appId: string; subject: string } 
   return i > 0 ? { appId: caller.slice(0, i), subject: caller.slice(i + 1) } : null;
 }
 
+export const MOBILE_TOKEN_LIFETIME_MAX = 900;
+export const mobileIssuer = (origin: string, appId: string) => `${origin}/mobile/${appId}`;
+export const mobileJwksUri = (origin: string) => `${origin}/mobile/v1/jwks.json`;
 const entraIssuers = (tenant: string) => [`https://login.microsoftonline.com/${tenant}/v2.0`, `https://sts.windows.net/${tenant}/`];
 const entraJwks = (tenant: string) => `https://login.microsoftonline.com/${tenant}/discovery/v2.0/keys`;
 
@@ -67,10 +78,13 @@ export class TrustedIssuers implements Authenticator {
   private readonly byApp = new Map<string, TrustedIssuer>();
   private readonly jwks: JwksCache;
   private readonly now?: () => number;
-  constructor(issuers: readonly TrustedIssuer[], options: { jwks?: JwksCache; now?: () => number } = {}) {
+  private readonly origin: string | undefined;
+  constructor(issuers: readonly TrustedIssuer[], options: { jwks?: JwksCache; now?: () => number; /** Needed for mobile issuers. */ origin?: string } = {}) {
+    this.origin = options.origin;
     for (const i of issuers) {
       this.byApp.set(i.appId, i);
-      for (const iss of i.kind === 'app' ? [i.issuer] : entraIssuers(i.tenantId)) {
+      if (i.kind === 'mobile' && !this.origin) throw new Error(`Mobile app "${i.appId}" needs the Gateway's public origin`);
+      for (const iss of i.kind === 'app' ? [i.issuer] : i.kind === 'mobile' ? [mobileIssuer(this.origin!, i.appId)] : entraIssuers(i.tenantId)) {
         if (this.byIssuer.has(iss)) throw new Error(`Two trusted issuers share the issuer ${iss}`);
         this.byIssuer.set(iss, i);
       }
@@ -88,11 +102,11 @@ export class TrustedIssuers implements Authenticator {
     const iss = peek(token).claims.iss;
     const trusted = typeof iss === 'string' ? this.byIssuer.get(iss) : undefined;
     if (!trusted || typeof iss !== 'string') throw new GatewayError(401, 'invalid_token', 'Token issuer not accepted');
-    const url = trusted.kind === 'app' ? trusted.jwksUri : entraJwks(trusted.tenantId);
+    const url = trusted.kind === 'app' ? trusted.jwksUri : trusted.kind === 'mobile' ? mobileJwksUri(this.origin!) : entraJwks(trusted.tenantId);
     const claims: JwtClaims = await verifyJwt(token, () => this.jwks.keys(url), {
-      issuer: iss, audience: trusted.audience,
-      algorithms: trusted.kind === 'app' ? trusted.algorithms : ['RS256'],
-      maxLifetimeSeconds: trusted.maxTokenLifetimeSeconds,
+      issuer: iss, audience: trusted.kind === 'mobile' ? this.origin! : trusted.audience,
+      algorithms: trusted.kind === 'app' ? trusted.algorithms : trusted.kind === 'mobile' ? ['ES256'] : ['RS256'],
+      maxLifetimeSeconds: trusted.kind === 'mobile' ? MOBILE_TOKEN_LIFETIME_MAX : trusted.maxTokenLifetimeSeconds,
       ...(this.now ? { now: Math.floor(this.now() / 1000) } : {}),
     }, () => this.jwks.refresh(url));
     const roles = Array.isArray(claims.roles) ? claims.roles.filter((r): r is string => typeof r === 'string') : [];

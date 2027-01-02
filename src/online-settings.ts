@@ -4,6 +4,7 @@ import type { Database } from './db/ledger.ts';
 import { GatewayError } from './providers.ts';
 import { issuersSchema, type TrustedIssuer } from './auth/issuers.ts';
 import { SerialQueue } from './atomic-file.ts';
+import { mobileAppsSchema, type MobileApp } from './mobile/settings.ts';
 
 /**
  * A Foundry connection: which identity reaches which tenant and subscription. Only IDs are stored,
@@ -29,6 +30,7 @@ export const sectionSchemas = {
   connections: z.array(onlineConnectionSchema).max(50),
   models: z.array(modelSchema).max(200),
   apps: issuersSchema,
+  mobileApps: mobileAppsSchema,
 } as const;
 export type Section = keyof typeof sectionSchemas;
 export const SECTIONS = Object.keys(sectionSchemas) as Section[];
@@ -36,6 +38,7 @@ export interface SettingsSnapshot {
   connections: OnlineConnection[];
   models: Model[];
   apps: TrustedIssuer[];
+  mobileApps: MobileApp[];
   versions: Record<Section, number>;
 }
 
@@ -131,6 +134,7 @@ async function read(db: Database): Promise<SettingsSnapshot> {
     connections: sectionSchemas.connections.parse(value('connections') ?? []),
     models: sectionSchemas.models.parse(value('models') ?? []),
     apps: sectionSchemas.apps.parse(value('apps') ?? []),
+    mobileApps: sectionSchemas.mobileApps.parse(value('mobileApps') ?? []),
     versions: Object.fromEntries(SECTIONS.map(s => [s, Number(get(s)?.version ?? 0)])) as Record<Section, number>,
   };
 }

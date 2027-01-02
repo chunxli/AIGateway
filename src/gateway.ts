@@ -43,6 +43,8 @@ export interface OnlineNetwork {
   kind: 'online'; publicOrigin: string; portalAuthenticator?: Authenticator;
   /** Additional "METHOD /route" pairs served online, registered by the online assembly. */
   routes?: readonly string[];
+  /** Of those, routes that take no credentials (they authenticate the request themselves). */
+  publicRoutes?: readonly string[];
 }
 export function devAuthenticator(secret: string): Authenticator {
   const client = clientKey(secret);
@@ -136,7 +138,8 @@ export function createGateway(options: GatewayOptions) {
   // Locally, real calls need the acceptance guard; online, per-app limits take its place.
   if (config.mode === 'azure' && !options.guard && !online) throw new Error('Azure mode requires an authorized real-call guard');
   const app = Fastify({
-    bodyLimit: 8 * 1024 * 1024, logController: new Fastify.LogController({ disableRequestLogging: true }),
+    // Room for several base64 images in one request (Responses input_image data URLs).
+    bodyLimit: 16 * 1024 * 1024, logController: new Fastify.LogController({ disableRequestLogging: true }),
     logger: options.logger ? { level: 'info', stream: options.logStream, redact: ['req', 'res', 'err', 'authorization', 'apiKey', 'token', 'body', 'headers'] } : false,
   });
   const identity = options.upstreamIdentity ?? new PortalUpstreamAuth(config);
@@ -205,6 +208,7 @@ export function createGateway(options: GatewayOptions) {
       // Liveness and readiness probes: no credentials, no details in the answer. The site root
       // only redirects to the Portal (after sign-in the platform may return the browser to "/").
       if (path === '/healthz' || path === '/readyz' || path === '/' || path === '/portal') return;
+      if (online.publicRoutes?.includes(key)) return;
     }
     const portal = path.startsWith('/portal/');
     if (portal) {

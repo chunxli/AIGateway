@@ -5,7 +5,11 @@ import { isFoundryHost, modelSchema, type Config, type Model } from './config.ts
 import { createGateway, type Authenticator, type GatewayOptions } from './gateway.ts';
 import { GatewayError } from './providers.ts';
 import { SingleFlight } from './single-flight.ts';
-import { TrustedIssuers, issuersSchema, type TrustedIssuer } from './auth/issuers.ts';
+import { TrustedIssuers, callerFor, issuersSchema, mobileIssuer, mobileJwksUri, type TrustedIssuer } from './auth/issuers.ts';
+import { MOBILE_ROUTES, MobileTokenService } from './mobile/service.ts';
+import { KeyVaultSigner } from './mobile/signer.ts';
+import type { MobileApp } from './mobile/settings.ts';
+import type { X509Certificate } from 'node:crypto';
 import { OnlineSettings, SECTIONS, type OnlineConnection, type Section, type SettingsSnapshot } from './online-settings.ts';
 import { JwksCache } from './auth/jwks.ts';
 import { CaptureStore } from './capture.ts';
@@ -16,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppUsagePolicy } from './usage-policy.ts';
+import { scheduleRetention } from './retention.ts';
 import type { ProviderAdapter } from './adapters/index.ts';
 import { CompatibilitySettings } from './compatibility-settings.ts';
 import type { Database, Ledger } from './db/ledger.ts';
@@ -53,6 +58,8 @@ export const onlineConfigSchema = z.object({
   }).strict().default({ enabled: true, adminRole: 'Gateway.Admin', adminObjectIds: [] }),
   // Legacy, imported once into the Portal-managed settings.
   models: z.array(modelSchema).default([]),
+  // Request and attempt metadata (never bodies online) is deleted after this many days.
+  retention: z.object({ ledgerDays: z.number().int().min(1).max(3650).default(90) }).strict().default({ ledgerDays: 90 }),
 }).strict();
 export type OnlineConfig = z.infer<typeof onlineConfigSchema>;
 
@@ -172,6 +179,10 @@ export interface OnlineDependencies {
   now?: () => number;
   /** Test hook: Azure Resource Manager requests for the Foundry inventory. */
   armFetch?: typeof fetch;
+  /** Test hook: Key Vault requests of the mobile token signer. */
+  keyVaultFetch?: typeof fetch;
+  /** Test hook: App Attest root other than Apple's. */
+  attestRoot?: X509Certificate;
 }
 
 /**
@@ -181,11 +192,21 @@ export interface OnlineDependencies {
 export class IssuerDirectory implements Authenticator {
   private current: TrustedIssuers;
   private readonly jwks: JwksCache;
-  constructor(apps: readonly TrustedIssuer[], jwks = new JwksCache()) { this.jwks = jwks; this.current = new TrustedIssuers(apps, { jwks }); }
-  replace(apps: readonly TrustedIssuer[]): void { this.current = new TrustedIssuers(apps, { jwks: this.jwks }); }
+  private readonly origin: string | undefined;
+  /** Called for every mobile principal, e.g. to refuse blocked installations. */
+  onMobile: ((subject: string) => Promise<void>) | undefined;
+  constructor(apps: readonly TrustedIssuer[], jwks = new JwksCache(), origin?: string) {
+    this.jwks = jwks; this.origin = origin;
+    this.current = new TrustedIssuers(apps, { jwks, ...(origin ? { origin } : {}) });
+  }
+  replace(apps: readonly TrustedIssuer[]): void { this.current = new TrustedIssuers(apps, { jwks: this.jwks, ...(this.origin ? { origin: this.origin } : {}) }); }
   app(appId: string) { return this.current.app(appId); }
   apps() { return this.current.apps(); }
-  authenticate(headers: Record<string, unknown>) { return this.current.authenticate(headers); }
+  async authenticate(headers: Record<string, unknown>) {
+    const principal = await this.current.principal(headers);
+    if (principal.kind === 'mobile' && this.onMobile) await this.onMobile(principal.subject);
+    return callerFor(principal);
+  }
 }
 
 /** Legacy deployment settings, imported once when the database has no settings yet. */
@@ -213,6 +234,10 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     for (const app of candidate.apps)
       for (const id of app.allowedModels ?? [])
         if (!models.has(id)) throw new GatewayError(400, 'invalid_settings', `App "${app.appId}" allows model "${id}", which is not configured`);
+    for (const mobile of candidate.mobileApps)
+      for (const env of [mobile.environments.production, mobile.environments.development])
+        if (env && candidate.apps.find(a => a.appId === env.appId)?.kind !== 'mobile')
+          throw new GatewayError(409, 'invalid_settings', `Mobile app "${mobile.id}" issues tokens for "${env.appId}", which must be an app of kind "mobile"`);
   };
   const settings = await OnlineSettings.load(deps.db, legacySeed(online), validate);
   const initial = settings.snapshot();
@@ -238,10 +263,23 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     sources = next;
   };
   applyConnections(initial.connections);
-  const issuers = new IssuerDirectory(initial.apps, deps.jwks);
+  const jwks = deps.jwks ?? new JwksCache();
+  const issuers = new IssuerDirectory(initial.apps, jwks, online.publicOrigin);
+  // Mobile token service: App Attest, tokens signed in Key Vault, verified by the "mobile" issuers.
+  let mobileApps: readonly MobileApp[] = initial.mobileApps;
+  const signers = new Map<string, KeyVaultSigner>();
+  const signer = (keyUrl: string) => {
+    let s = signers.get(keyUrl);
+    if (!s) signers.set(keyUrl, s = new KeyVaultSigner(keyUrl, scope => tokens(scope), { ...(deps.keyVaultFetch ? { fetcher: deps.keyVaultFetch } : {}), ...(deps.now ? { now: deps.now } : {}) }));
+    return s;
+  };
+  const mobile = new MobileTokenService({ db: deps.db, origin: online.publicOrigin, apps: () => mobileApps, signer, ...(deps.now ? { now: deps.now } : {}), ...(deps.attestRoot ? { attestRoot: deps.attestRoot } : {}) });
+  jwks.serveLocally(mobileJwksUri(online.publicOrigin), () => mobile.jwks());
+  issuers.onMobile = subject => mobile.checkSubject(subject);
   settings.onChange(snapshot => {
     applyConnections(snapshot.connections);
     issuers.replace(snapshot.apps);
+    mobileApps = snapshot.mobileApps;
     // In place: the request pipeline looks models up by ID on every request.
     config.models.splice(0, config.models.length, ...snapshot.models);
   });
@@ -277,15 +315,17 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     config, ledger: deps.ledger, authenticator: issuers,
     authorization: async (model: Model, signal: AbortSignal) => `Bearer ${await connectionToken(model.connection, model.scope, signal)}`,
     media: true, mediaDb: deps.db,
-    network: { kind: 'online', publicOrigin: online.publicOrigin, routes: [...ADMIN_ROUTES, ...MEDIA_ROUTES], ...(admin ? { portalAuthenticator: admin } : {}) },
+    network: { kind: 'online', publicOrigin: online.publicOrigin, routes: [...ADMIN_ROUTES, ...MEDIA_ROUTES, ...MOBILE_ROUTES], publicRoutes: MOBILE_ROUTES, ...(admin ? { portalAuthenticator: admin } : {}) },
     ready: async () => { await deps.db.query('SELECT 1'); return true; },
     compatibilitySettings: new CompatibilitySettings(),
     capture, databaseKind: 'postgresql', policy,
     onlineApps: async () => {
       const today = await policy.today().catch(() => []);
       return issuers.apps().map(a => ({
-        appId: a.appId, label: a.label ?? null, kind: a.kind, issuer: a.kind === 'app' ? a.issuer : `Entra ${a.tenantId}`, audience: a.audience,
-        allowedModels: a.allowedModels ?? null, limits: a.limits, maxTokenLifetimeSeconds: a.maxTokenLifetimeSeconds,
+        appId: a.appId, label: a.label ?? null, kind: a.kind,
+        issuer: a.kind === 'app' ? a.issuer : a.kind === 'mobile' ? mobileIssuer(online.publicOrigin, a.appId) : `Entra ${a.tenantId}`,
+        audience: a.kind === 'mobile' ? online.publicOrigin : a.audience,
+        allowedModels: a.allowedModels ?? null, limits: a.limits, maxTokenLifetimeSeconds: a.kind === 'mobile' ? null : a.maxTokenLifetimeSeconds,
         ...(a.kind === 'entra' ? { requiredRoles: a.requiredRoles } : {}),
         today: today.find(t => t.appId === a.appId) ?? { requests: 0, tokens: 0, costUsd: 0, users: 0 },
       }));
@@ -295,14 +335,18 @@ export async function createOnlineGateway(online: OnlineConfig, deps: OnlineDepe
     ...(deps.adapters ? { adapters: deps.adapters } : {}),
     ...deps.extra,
   });
-  if (admin) registerAdminRoutes(app, settings, admin, online, inventory);
-  return { app, config, issuers, policy, settings, connectionToken, inventory };
+  mobile.register(app);
+  const stopRetention = scheduleRetention(deps.db, { ledgerDays: online.retention.ledgerDays, ...(deps.now ? { now: deps.now } : {}) }, () => console.error(JSON.stringify({ code: 'retention_purge_failed' })));
+  app.addHook('onClose', async () => stopRetention());
+  if (admin) registerAdminRoutes(app, settings, admin, online, inventory, mobile);
+  return { app, config, issuers, policy, settings, connectionToken, inventory, mobile };
 }
 
 /** Administration API of the online Portal; the request hook admits only administrators, same-origin. */
 const ADMIN_ROUTES = [
   'GET /portal/api/online/settings', 'POST /portal/api/online/settings/:section', 'GET /portal/api/online/audit',
   'GET /portal/api/online/inventory', 'POST /portal/api/online/inventory/sync', 'POST /portal/api/online/models/from-deployment',
+  'GET /portal/api/online/mobile/installations', 'POST /portal/api/online/mobile/block',
 ] as const;
 
 /** Which entries were added, removed or changed, by ID: the audit summary, never the values. */
@@ -316,7 +360,20 @@ function describeChange(before: readonly { id?: string; appId?: string }[], afte
   return [added.length && `added ${added.join(', ')}`, removed.length && `removed ${removed.join(', ')}`, changed.length && `changed ${changed.join(', ')}`].filter(Boolean).join('; ') || 'no change';
 }
 
-function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: OnlineSettings, admin: Authenticator, online: OnlineConfig, inventory: InventoryService): void {
+function registerAdminRoutes(app: ReturnType<typeof createGateway>, settings: OnlineSettings, admin: Authenticator, online: OnlineConfig, inventory: InventoryService, mobile: MobileTokenService): void {
+  app.get('/portal/api/online/mobile/installations', async request => {
+    const search = (request.query as { search?: unknown }).search;
+    return { installations: await mobile.list(typeof search === 'string' && search.trim() ? search.trim().slice(0, 200) : undefined) };
+  });
+  app.post('/portal/api/online/mobile/block', async request => {
+    const body = request.body && typeof request.body === 'object' ? request.body as { target?: unknown; blocked?: unknown; reason?: unknown } : {};
+    if (typeof body.target !== 'string' || !body.target.trim() || typeof body.blocked !== 'boolean') throw new GatewayError(400, 'invalid_request', 'target (key ID or sub) and blocked are required');
+    const who = await admin.authenticate(request.headers);
+    const reason = typeof body.reason === 'string' ? body.reason : '';
+    if (!await mobile.setBlocked(body.target.trim(), body.blocked, reason)) throw new GatewayError(404, 'not_found', 'No installation has this key ID or sub');
+    await settings.record(who, body.blocked ? 'mobile_block' : 'mobile_unblock', body.target.trim(), reason).catch(() => {});
+    return { installations: await mobile.list(body.target.trim()) };
+  });
   app.get('/portal/api/online/settings', async () => ({
     ...settings.snapshot(),
     // For setting up federated connections: the federated credential trusts this identity.
